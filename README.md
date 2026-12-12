@@ -1,13 +1,14 @@
-# Dynamic Music Framework
+﻿# Dynamic Music Framework
 
 SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom music during boss fights and ambient zones, with a real-time in-game menu powered by SKSE Menu Framework.
 
 ## Features
 - **Boss Combat Music:** Per-boss or per-category custom tracks, configurable HP-threshold Phase 2 transitions, and smooth crossfades.
 - **Ambient / Zone Music:** Optional background music for **Inns**, **Cities** (automatically distinguishes city walls from exterior outskirts), **Shops**, and **Dungeons**.
-- **Independent Fade Controls:** Separate fade duration sliders for general transitions and **Combat ↔ Ambient** switches.
+- **Independent Fade Controls:** Separate fade duration sliders for general transitions and **Combat â†” Ambient** switches.
 - **Multi-Boss & Follower Support:** Tracks concurrent bosses and triggers music even when a follower initiates combat.
 - **Smart Mod Compatibility:** Automatically pauses for map music mods (`MapMenu`), dialogue, and high-priority scene/bard audio while preventing vanilla or music overhaul tracks from overlapping.
+- **Optional OStim Integration (Soft):** If `OStim.esp` is installed, custom music can automatically fade out/pause during OStim scenes and resume afterward (no hard dependency; toggle shown only when OStim is detected).
 - **Live In-Game UI:** Per-track enable/disable checkboxes, audio preview player, shuffle toggle, and 1-click crosshair target boss overrides.
 - **Alt-Tab & Menu Handling:** Automatically pauses when unfocused or inside pause menus, with volume ducking during dialogue.
 - **Zero Dependencies & Native Streaming:** Powered by `miniaudio` (`.mp3`, `.wav`, `.ogg`, `.flac`) in a single standalone DLL with no extra runtime dependencies.
@@ -33,7 +34,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 - **Ambient:** `Inns`, `Cities`, `Shops`, `Dungeons`
 
 ## Usage
-- Open the **SKSE Menu Framework** overlay → **Dynamic Music Framework** → **Settings & Audio**.
+- Open the **SKSE Menu Framework** overlay â†’ **Dynamic Music Framework** â†’ **Settings & Audio**.
 - Adjust master volume, fade durations, and Combat/Ambient toggles.
 - Use the **Boss Overrides** tab to assign specific bosses to categories (supports **Grab Crosshair Target**).
 - Use the **Categories & Tracks** tab (Combat / Ambient) to preview and enable/disable individual tracks.
@@ -53,3 +54,4 @@ This project is licensed under the [GNU General Public License v3.0 (GPL-3.0)](L
 - [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) (GPL-3.0)
 - [miniaudio](https://github.com/mackron/miniaudio) (Public Domain / MIT-0)
 - [nlohmann/json](https://github.com/nlohmann/json) (MIT License)
+
