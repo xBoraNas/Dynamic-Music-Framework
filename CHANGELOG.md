@@ -1,5 +1,12 @@
 ﻿# Changelog
 
+## 1.0.3 (2026-12-12)
+- **OStim soft integration (optional, zero dependency):** If `OStim.esp` is detected at `kDataLoaded`, custom music can auto-pause during OStim scenes and resume afterward (no OStim master/hard dependency).
+- **Scene pause behavior:** Music fades out smoothly, the miniaudio playback cursor is preserved (pause/resume without restarting the track), and new combat/ambient tracks are blocked while scene pause is active.
+- **Context resume:** On scene end, playback resumes with fade-in; if combat/boss context took over during the scene, paused ambient is cleared and context is re-evaluated cleanly.
+- **Menu/config:** Added `Auto-Pause During OStim Scenes` checkbox (shown only when OStim is installed) and saved `autoPauseOStim` setting (default: enabled). Disabling it mid-scene resumes playback.
+- **Safety/reset:** OStim scene-pause state is reset on preload/post-load/new game to prevent stuck paused audio.
+
 ## 1.0.2 (2026-12-12)
 - **Music path fix (unified):** Folder creation and track scanning now use a single shared base path constant: `Data/Music/DynamicMusic` (relative to Skyrim root). This prevents duplicate-prefix path issues and keeps creation/scanning consistent.
 - **Legacy path removed:** Removed legacy `Data/Music/DynamicBoss` scanning/creation support (mod now uses only `Data/Music/DynamicMusic`).
@@ -42,3 +49,4 @@
 - Thread-safe folder scanning and audio engine.
 - Folder structure: `Data/Music/DynamicMusic/{Combat,Ambient}/<Category>/`
 - Single DLL (static spdlog/fmt), no extra dependencies.
+

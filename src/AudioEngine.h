@@ -37,6 +37,9 @@ namespace DynamicBossMusic::Audio {
         void SetMasterVolume(float volume);
         void SetPaused(bool paused, float customFadeSec = -1.0f);
         void SetDialogueOpen(bool open);
+        void SetScenePaused(bool paused, float customFadeSec = -1.0f);
+        bool IsScenePaused() const { return _scenePaused.load(); }
+        void ResetScenePause();
         bool IsPlaying() const;
         std::string GetCurrentTrackName() const;
         std::string GetTrackFullPath(const std::string& category, const std::string& trackName) const;
@@ -73,6 +76,9 @@ namespace DynamicBossMusic::Audio {
         bool _paused = false;
         bool _resumeRequested = false;
         float _pauseFadeSec = 2.0f;
+
+        // External scene pause (e.g. OStim). Preserves playback cursor.
+        std::atomic<bool> _scenePaused{ false };
 
         // Dialogue ducking
         std::atomic<bool> _isDialogueOpen{ false };

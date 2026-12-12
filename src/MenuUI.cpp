@@ -70,6 +70,16 @@ namespace DynamicBossMusic::UI {
                 ImGuiMCP::SliderFloat("Combat <-> Ambient Fade (sec)", &Settings.combatAmbientFadeDuration, 0.0f, 5.0f, "%.1f s");
                 ImGuiMCP::Checkbox("Mute Vanilla Skyrim Combat Music", &Settings.muteVanillaCombat);
                 ImGuiMCP::Checkbox("Shuffle Tracks in Category", &Settings.randomizeTracks);
+                if (OStimInstalled) {
+                    if (ImGuiMCP::Checkbox("Auto-Pause During OStim Scenes", &Settings.autoPauseOStim)) {
+                        Config::Save();
+                        // If disabled mid-scene, AmbientDetector will resume on next tick; also request immediate check.
+                        Ambient::AmbientDetector::GetSingleton()->NotifySettingChanged();
+                    }
+                    if (ImGuiMCP::IsItemHovered()) {
+                        ImGuiMCP::SetTooltip("Automatically fades out and pauses custom music while an OStim scene is active, then resumes afterward.");
+                    }
+                }
 
                 ImGuiMCP::Spacing();
                 ImGuiMCP::Separator();

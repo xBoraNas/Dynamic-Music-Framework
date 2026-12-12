@@ -24,8 +24,21 @@ namespace {
 
     void OnSKSEMessage(SKSE::MessagingInterface::Message* a_msg) {
         switch (a_msg->type) {
-            case SKSE::MessagingInterface::kDataLoaded:
+            case SKSE::MessagingInterface::kDataLoaded: {
                 DynamicBossMusic::Config::Load();
+
+                bool ostimInstalled = false;
+                if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+                    ostimInstalled = (dh->LookupModByName("OStim.esp") != nullptr);
+                }
+                DynamicBossMusic::UI::OStimInstalled = ostimInstalled;
+                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->SetOStimInstalled(ostimInstalled);
+                if (ostimInstalled) {
+                    SKSE::log::info("OStim.esp detected: OStim scene auto-pause integration enabled.");
+                } else {
+                    SKSE::log::info("OStim.esp not detected: OStim scene auto-pause integration disabled.");
+                }
+
                 if (DynamicBossMusic::Audio::AudioEngine::GetSingleton().Initialize()) {
                     SKSE::log::info("AudioEngine initialized successfully.");
                 } else {
@@ -36,10 +49,14 @@ namespace {
                 DynamicBossMusic::UI::RegisterMenu();
                 SKSE::log::info("DynamicBossMusic loaded and ready.");
                 break;
+            }
 
             case SKSE::MessagingInterface::kPreLoadGame:
+            case SKSE::MessagingInterface::kPostLoadGame:
             case SKSE::MessagingInterface::kNewGame:
-                // Kayıt yüklenirken veya yeni oyunda çalan müziği temizle
+                // Kayıt yüklenirken/yüklendikten sonra veya yeni oyunda çalan müziği temizle
+                DynamicBossMusic::Audio::AudioEngine::GetSingleton().ResetScenePause();
+                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->ResetOStimSceneState();
                 DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->StopCurrent();
                 DynamicBossMusic::Audio::AudioEngine::GetSingleton().Stop(0.3f);
                 break;

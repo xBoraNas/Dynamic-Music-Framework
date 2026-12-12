@@ -176,6 +176,9 @@ namespace DynamicBossMusic::Audio {
         UI::Categories.swap(newCategories);
     }
     void AudioEngine::PlayRandomFromCategory(std::string category, float fadeInSec) {
+        if (_scenePaused.load()) {
+            return;
+        }
         std::string chosenPath;
         std::string chosenName;
         bool noTracks = false;
@@ -258,6 +261,9 @@ namespace DynamicBossMusic::Audio {
 
     void AudioEngine::PlayFile(const std::string& fullPath, const std::string& displayName, float fadeInSec) {
         std::lock_guard<std::mutex> lock(_mutex);
+        if (_scenePaused.load()) {
+            return;
+        }
         _hasPending = false;
         _paused = false;
         _resumeRequested = false;
@@ -306,6 +312,7 @@ namespace DynamicBossMusic::Audio {
         _hasPending = false;
         _paused = false;
         _resumeRequested = false;
+        _scenePaused = false;
         if (!_isPlaying || _activeSound == nullptr) {
             return;
         }
@@ -331,6 +338,10 @@ namespace DynamicBossMusic::Audio {
 
     void AudioEngine::SetPaused(bool paused, float customFadeSec) {
         std::lock_guard<std::mutex> lock(_mutex);
+        if (_scenePaused.load()) {
+            // Scene pause owns the sound state; ignore external pause toggles.
+            return;
+        }
         if (_activeSound == nullptr || !_isPlaying) {
             return;
         }
@@ -351,6 +362,47 @@ namespace DynamicBossMusic::Audio {
 
     void AudioEngine::SetDialogueOpen(bool open) {
         _isDialogueOpen = open;
+    }
+
+    void AudioEngine::ResetScenePause() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _scenePaused = false;
+        if (_paused && _activeSound == nullptr) {
+            _paused = false;
+            _resumeRequested = false;
+        }
+    }
+
+    void AudioEngine::SetScenePaused(bool paused, float customFadeSec) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (paused) {
+            if (_scenePaused.load()) return;
+            _scenePaused = true;
+            _hasPending = false; // don't start queued crossfades during scene
+            _resumeRequested = false;
+            if (_activeSound == nullptr || !_isPlaying) {
+                // Nothing playing now; keep flag so new tracks won't start.
+                _paused = true;
+                return;
+            }
+            float fadeSec = (customFadeSec >= 0.0f) ? customFadeSec : UI::Settings.fadeDuration;
+            _pauseFadeSec = fadeSec;
+            _paused = true;
+            _isFadingOut = true;
+            float ticks = (fadeSec * 1000.0f) / 25.0f;
+            _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
+        } else {
+            if (!_scenePaused.load()) return;
+            _scenePaused = false;
+            if (_activeSound == nullptr || !_isPlaying) {
+                _paused = false;
+                _resumeRequested = false;
+                return;
+            }
+            // Resume from preserved cursor.
+            _paused = false;
+            _resumeRequested = true;
+        }
     }
 
     bool AudioEngine::IsPlaying() const {
@@ -452,6 +504,11 @@ namespace DynamicBossMusic::Audio {
                 _focusPaused = false;
             }
             if (_focusPaused) {
+                continue;
+            }
+
+            // Scene pause: keep cursor/track, do nothing until resumed.
+            if (_scenePaused.load()) {
                 continue;
             }
 

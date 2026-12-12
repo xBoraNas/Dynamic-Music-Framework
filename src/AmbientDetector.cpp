@@ -4,6 +4,7 @@
 #include "MenuUI.h"
 
 #include <chrono>
+#include <algorithm>
 
 namespace DynamicBossMusic::Ambient {
 
@@ -46,10 +47,12 @@ namespace DynamicBossMusic::Ambient {
         if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) return;
         if (player->IsInCombat()) return;
 
-        // Special scene menus
+        // Special scene menus (OStim handled by dedicated scene-pause integration when installed)
         bool specialMenuOpen = false;
         if (auto* ui = RE::UI::GetSingleton()) {
-            specialMenuOpen = ui->IsMenuOpen("OStim") || ui->IsMenuOpen("Crafting") || ui->IsMenuOpen("Lockpicking") || ui->IsMenuOpen("Map Menu");
+            const bool ostimMenu = ui->IsMenuOpen("OStim") || ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu");
+            specialMenuOpen = (ostimMenu && !(_ostimInstalled && UI::Settings.autoPauseOStim))
+                || ui->IsMenuOpen("Crafting") || ui->IsMenuOpen("Lockpicking") || ui->IsMenuOpen("Map Menu");
         }
         if (specialMenuOpen) {
             if (_ambientPlaying) StopCurrent();
@@ -106,6 +109,107 @@ namespace DynamicBossMusic::Ambient {
         _ambientPlaying = false;
     }
 
+    bool AmbientDetector::IsPlayerInOStimScene() const {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return false;
+
+        for (auto* faction : _ostimSceneFactions) {
+            if (faction && player->IsInFaction(faction)) {
+                return true;
+            }
+        }
+
+        // Fallback: if we couldn't identify a faction, detect common OStim scene menus.
+        if (_ostimSceneFactions.empty()) {
+            if (auto* ui = RE::UI::GetSingleton()) {
+                return ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu");
+            }
+        }
+
+        return false;
+    }
+
+    void AmbientDetector::HandleOStimSceneState() {
+        if (!_ostimInstalled) return;
+
+        // Lazy one-time faction scan on game thread.
+        if (!_ostimSceneFactionScanned) {
+            _ostimSceneFactionScanned = true;
+            auto* dh = RE::TESDataHandler::GetSingleton();
+            if (dh) {
+                auto& factions = dh->GetFormArray<RE::TESFaction>();
+                for (auto* faction : factions) {
+                    if (!faction) continue;
+                    auto* file = faction->GetFile(0);
+                    if (!file) continue;
+                    std::string fileName = file->fileName;
+                    std::transform(fileName.begin(), fileName.end(), fileName.begin(), ::tolower);
+                    if (fileName != "ostim.esp") continue;
+
+                    const char* edidRaw = faction->GetFormEditorID();
+                    std::string edid = edidRaw ? edidRaw : "";
+                    std::string lower = ToLower(edid);
+                    // Common OStim scene factions (e.g. OStimActorCountFaction). Keep heuristic narrow.
+                    if (lower.find("ostim") != std::string::npos &&
+                        (lower.find("actor") != std::string::npos || lower.find("scene") != std::string::npos || lower.find("acting") != std::string::npos)) {
+                        _ostimSceneFactions.push_back(faction);
+                    }
+                }
+            }
+            // As a fallback, try known editor IDs directly.
+            if (_ostimSceneFactions.empty()) {
+                if (auto* f = RE::TESForm::LookupByEditorID<RE::TESFaction>("OStimActorCountFaction")) {
+                    _ostimSceneFactions.push_back(f);
+                }
+            }
+        }
+
+        const bool settingEnabled = UI::Settings.autoPauseOStim;
+
+        // If user disabled mid-scene while paused, resume immediately.
+        if (!settingEnabled) {
+            if (_ostimSceneActive) {
+                _ostimSceneActive = false;
+                if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+                    Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
+                    // Re-evaluate context now that scene pause is cleared.
+                    _lastLocationFormID = 0;
+                    _lastCellFormID = 0;
+                }
+            }
+            return;
+        }
+
+        const bool inScene = IsPlayerInOStimScene();
+        if (inScene && !_ostimSceneActive) {
+            _ostimSceneActive = true;
+            Audio::AudioEngine::GetSingleton().SetScenePaused(true, 0.8f);
+        } else if (!inScene && _ostimSceneActive) {
+            _ostimSceneActive = false;
+
+            bool combatOrBoss = false;
+            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                combatOrBoss = player->IsInCombat() || DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive();
+            }
+
+            if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+                if (combatOrBoss) {
+                    // Context changed to combat/boss during scene: drop paused ambient track.
+                    Audio::AudioEngine::GetSingleton().ResetScenePause();
+                    Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
+                } else {
+                    Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
+                }
+            }
+
+            // Force ambient/combat context re-evaluation on next checks.
+            _lastLocationFormID = 0;
+            _lastCellFormID = 0;
+            _ambientPlaying = false;
+            _currentCategory = "None";
+        }
+    }
+
     std::string AmbientDetector::ResolveCategory() const {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return "";
@@ -156,6 +260,11 @@ namespace DynamicBossMusic::Ambient {
         DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ValidateActiveBosses();
 
         if (!UI::Settings.enabled) return;
+
+        HandleOStimSceneState();
+        if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+            return;
+        }
 
         if (UI::Settings.enableAmbient != _wasEnabled) {
             _wasEnabled = UI::Settings.enableAmbient;
@@ -270,6 +379,12 @@ namespace DynamicBossMusic::Ambient {
             auto* task = SKSE::GetTaskInterface();
             if (task) task->AddTask([this]() { CheckNow(); });
         }
+    }
+
+    void AmbientDetector::ResetOStimSceneState() {
+        _ostimSceneActive = false;
+        _ostimSceneFactionScanned = false;
+        _ostimSceneFactions.clear();
     }
 
 }

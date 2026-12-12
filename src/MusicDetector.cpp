@@ -138,6 +138,9 @@ namespace DynamicBossMusic::Combat {
         if (!UI::Settings.enabled || !UI::Settings.enableCombatMusic || !a_boss) {
             return;
         }
+        if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+            return;
+        }
 
         RE::FormID id = a_boss->GetFormID();
         bool wasEmpty = _activeBosses.empty();

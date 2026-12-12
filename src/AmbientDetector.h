@@ -4,6 +4,7 @@
 #include <string>
 #include <thread>
 #include <atomic>
+#include <vector>
 
 namespace DynamicBossMusic::Ambient {
 
@@ -23,12 +24,18 @@ namespace DynamicBossMusic::Ambient {
         void OnBossStart();
         void HandleExternalMusicCompatibility();
 
+        void SetOStimInstalled(bool installed) { _ostimInstalled = installed; }
+        bool IsOStimInstalled() const { return _ostimInstalled; }
+        void ResetOStimSceneState();
+
     private:
         AmbientDetector() = default;
         ~AmbientDetector() { Shutdown(); }
 
         void PollLoop();
         std::string ResolveCategory() const;
+        bool IsPlayerInOStimScene() const;
+        void HandleOStimSceneState();
 
         std::atomic<bool> _running{ false };
         std::thread _thread;
@@ -37,5 +44,11 @@ namespace DynamicBossMusic::Ambient {
         std::string _currentCategory = "None";
         bool _ambientPlaying = false;
         bool _wasEnabled = false;
+
+        // OStim soft integration (zero dependency)
+        bool _ostimInstalled = false;
+        bool _ostimSceneActive = false;
+        bool _ostimSceneFactionScanned = false;
+        std::vector<RE::TESFaction*> _ostimSceneFactions;
     };
 }

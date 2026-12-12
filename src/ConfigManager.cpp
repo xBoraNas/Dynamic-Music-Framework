@@ -36,6 +36,7 @@ namespace DynamicBossMusic::Config {
             if (j.contains("phase2HealthThreshold")) UI::Settings.phase2HealthThreshold = j["phase2HealthThreshold"].get<float>();
             if (j.contains("randomizeTracks")) UI::Settings.randomizeTracks = j["randomizeTracks"].get<bool>();
             if (j.contains("enableAmbient")) UI::Settings.enableAmbient = j["enableAmbient"].get<bool>();
+            if (j.contains("autoPauseOStim")) UI::Settings.autoPauseOStim = j["autoPauseOStim"].get<bool>();
 
             if (j.contains("overrides") && j["overrides"].is_array()) {
                 UI::Overrides.clear();
@@ -79,6 +80,7 @@ namespace DynamicBossMusic::Config {
             j["phase2HealthThreshold"] = UI::Settings.phase2HealthThreshold;
             j["randomizeTracks"] = UI::Settings.randomizeTracks;
             j["enableAmbient"] = UI::Settings.enableAmbient;
+            j["autoPauseOStim"] = UI::Settings.autoPauseOStim;
 
             json overridesArr = json::array();
             for (const auto& ov : UI::Overrides) {
