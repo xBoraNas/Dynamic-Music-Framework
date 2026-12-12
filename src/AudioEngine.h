@@ -6,11 +6,14 @@
 #include <mutex>
 #include <atomic>
 #include <thread>
+#include <filesystem>
 
 struct ma_engine;
 struct ma_sound;
 
 namespace DynamicBossMusic::Audio {
+
+    inline const std::filesystem::path kMusicBasePath = std::filesystem::path("Data") / "Music" / "DynamicMusic";
 
     class AudioEngine {
     public:
@@ -22,7 +25,7 @@ namespace DynamicBossMusic::Audio {
         bool Initialize();
         void Shutdown();
 
-        // Data\Music\DynamicBoss altındaki klasörleri oluşturur ve tarar
+        // Data/Music/DynamicMusic altındaki klasörleri oluşturur ve tarar
         void ScanDirectories();
 
         // Oynatma kontrolleri
@@ -53,8 +56,6 @@ namespace DynamicBossMusic::Audio {
         ma_sound* _activeSound = nullptr;
 
         mutable std::mutex _mutex;
-        std::string _basePath = "Data\\Music\\DynamicMusic";
-        std::string _legacyBasePath = "Data\\Music\\DynamicBoss";
         std::string _currentTrackName = "None";
         std::string _lastPlayedTrack;
 

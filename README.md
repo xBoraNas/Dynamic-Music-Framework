@@ -11,6 +11,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 - **Live In-Game UI:** Per-track enable/disable checkboxes, audio preview player, shuffle toggle, and 1-click crosshair target boss overrides.
 - **Alt-Tab & Menu Handling:** Automatically pauses when unfocused or inside pause menus, with volume ducking during dialogue.
 - **Zero Dependencies & Native Streaming:** Powered by `miniaudio` (`.mp3`, `.wav`, `.ogg`, `.flac`) in a single standalone DLL with no extra runtime dependencies.
+- **Robust scanning:** Case-insensitive extension matching and Unicode-safe path handling for track names/paths.
 
 ## Requirements
 - Skyrim Special Edition (1.5.97) or Anniversary Edition (1.6.x / 1.7.x, including 1.7.104)
@@ -24,6 +25,8 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
    - `Data/Music/DynamicMusic/Combat/<Category>/`
    - `Data/Music/DynamicMusic/Ambient/<Category>/`
 3. Launch Skyrim via SKSE.
+
+> The plugin creates/scans folders only under `Data/Music/DynamicMusic` (relative to the Skyrim root). Supported extensions are case-insensitive (`.mp3/.MP3/.wav/.WAV/.ogg/.flac`).
 
 **Categories (auto-created on first run):**
 - **Combat:** `Dragons`, `DragonPriests`, `Vampires`, `UniqueBosses`, `Phase2`, `GeneralBoss`

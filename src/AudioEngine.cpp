@@ -10,15 +10,44 @@
 #include <random>
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 
 namespace fs = std::filesystem;
 
 namespace DynamicBossMusic::Audio {
 
-    static bool IsSupportedAudioExtension(const fs::path& ext) {
-        std::string e = ext.string();
-        std::transform(e.begin(), e.end(), e.begin(), ::tolower);
+    static bool IsSupportedAudioExtension(const fs::path& p) {
+        std::string e = p.extension().string();
+        if (e.empty()) {
+            e = p.string(); // handle cases where only an extension token is passed
+        }
+        std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
         return (e == ".mp3" || e == ".wav" || e == ".ogg" || e == ".flac");
+    }
+
+    static std::string PathToUtf8(const fs::path& p) {
+        auto u8 = p.u8string();
+        return std::string(u8.begin(), u8.end());
+    }
+
+    static fs::path Utf8ToPath(const std::string& s) {
+        return fs::u8path(s);
+    }
+
+    static bool PathExistsUtf8(const std::string& s) {
+        std::error_code ec;
+        return fs::exists(Utf8ToPath(s), ec);
+    }
+
+    static ma_result InitSoundFromFilePath(ma_engine* engine, const std::string& fullPath, ma_uint32 flags, ma_sound* sound) {
+#ifdef _WIN32
+        std::wstring wpath = Utf8ToPath(fullPath).wstring();
+        return ma_sound_init_from_file_w(engine, wpath.c_str(), flags, nullptr, nullptr, sound);
+#else
+        return ma_sound_init_from_file(engine, fullPath.c_str(), flags, nullptr, nullptr, sound);
+#endif
     }
 
     bool AudioEngine::Initialize() {
@@ -72,9 +101,9 @@ namespace DynamicBossMusic::Audio {
             return c == "Inns" || c == "Cities" || c == "Shops" || c == "Dungeons";
         };
 
-        // New structure
+        // New structure: Data/Music/DynamicMusic/{Combat,Ambient}/<Category>/
         for (const auto& group : { std::string("Combat"), std::string("Ambient") }) {
-            fs::path groupDir = fs::path(_basePath) / group;
+            fs::path groupDir = kMusicBasePath / group;
             std::error_code ec;
             fs::create_directories(groupDir, ec);
 
@@ -85,27 +114,30 @@ namespace DynamicBossMusic::Audio {
             }
         }
 
-        std::error_code ec;
-        fs::create_directories(_legacyBasePath, ec);
-
         auto scanDir = [&](const fs::path& baseDir) {
             if (!fs::exists(baseDir) || !fs::is_directory(baseDir)) return;
-            for (const auto& entry : fs::directory_iterator(baseDir)) {
+            std::error_code itEc;
+            for (const auto& entry : fs::directory_iterator(baseDir, itEc)) {
+                if (itEc) break;
                 if (!entry.is_directory()) continue;
-                std::string name = entry.path().filename().string();
+                std::string name = PathToUtf8(entry.path().filename());
 
                 if (name == "Combat" || name == "Ambient") {
-                    for (const auto& sub : fs::directory_iterator(entry.path())) {
+                    std::error_code itEc2;
+                    for (const auto& sub : fs::directory_iterator(entry.path(), itEc2)) {
+                        if (itEc2) break;
                         if (!sub.is_directory()) continue;
-                        std::string subName = sub.path().filename().string();
+                        std::string subName = PathToUtf8(sub.path().filename());
                         if (std::find(newCategories.begin(), newCategories.end(), subName) == newCategories.end()) {
                             newCategories.push_back(subName);
                         }
                         std::vector<std::string> fps, fns;
-                        for (const auto& fe : fs::directory_iterator(sub.path())) {
-                            if (fe.is_regular_file() && IsSupportedAudioExtension(fe.path().extension())) {
-                                fps.push_back(fe.path().string());
-                                fns.push_back(fe.path().filename().string());
+                        std::error_code itEc3;
+                        for (const auto& fe : fs::directory_iterator(sub.path(), itEc3)) {
+                            if (itEc3) break;
+                            if (fe.is_regular_file() && IsSupportedAudioExtension(fe.path())) {
+                                fps.push_back(PathToUtf8(fe.path()));
+                                fns.push_back(PathToUtf8(fe.path().filename()));
                             }
                         }
                         std::sort(fps.begin(), fps.end());
@@ -120,10 +152,12 @@ namespace DynamicBossMusic::Audio {
                     newCategories.push_back(name);
                 }
                 std::vector<std::string> fps, fns;
-                for (const auto& fe : fs::directory_iterator(entry.path())) {
-                    if (fe.is_regular_file() && IsSupportedAudioExtension(fe.path().extension())) {
-                        fps.push_back(fe.path().string());
-                        fns.push_back(fe.path().filename().string());
+                std::error_code itEc4;
+                for (const auto& fe : fs::directory_iterator(entry.path(), itEc4)) {
+                    if (itEc4) break;
+                    if (fe.is_regular_file() && IsSupportedAudioExtension(fe.path())) {
+                        fps.push_back(PathToUtf8(fe.path()));
+                        fns.push_back(PathToUtf8(fe.path().filename()));
                     }
                 }
                 std::sort(fps.begin(), fps.end());
@@ -133,8 +167,7 @@ namespace DynamicBossMusic::Audio {
             }
         };
 
-        scanDir(_basePath);
-        scanDir(_legacyBasePath);
+        scanDir(kMusicBasePath);
 
         // Swap under lock
         std::lock_guard<std::mutex> lock(_mutex);
@@ -161,7 +194,7 @@ namespace DynamicBossMusic::Audio {
             // Filter disabled tracks
             std::vector<std::string> enabled;
             for (const auto& p : it->second) {
-                std::string key = category + "|" + fs::path(p).filename().string();
+                std::string key = category + "|" + PathToUtf8(Utf8ToPath(p).filename());
                 if (UI::DisabledTracks.count(key) == 0) enabled.push_back(p);
             }
             if (enabled.empty() && category != "GeneralBoss") {
@@ -169,7 +202,7 @@ namespace DynamicBossMusic::Audio {
                 if (git != _categoryFilePaths.end() && !git->second.empty()) {
                     std::vector<std::string> genEnabled;
                     for (const auto& p : git->second) {
-                        std::string key = std::string("GeneralBoss") + "|" + fs::path(p).filename().string();
+                        std::string key = std::string("GeneralBoss") + "|" + PathToUtf8(Utf8ToPath(p).filename());
                         if (UI::DisabledTracks.count(key) == 0) genEnabled.push_back(p);
                     }
                     if (!genEnabled.empty()) {
@@ -195,7 +228,7 @@ namespace DynamicBossMusic::Audio {
                         }
                     }
                 }
-                chosenName = fs::path(chosenPath).filename().string();
+                chosenName = PathToUtf8(Utf8ToPath(chosenPath).filename());
             }
         }
 
@@ -228,7 +261,7 @@ namespace DynamicBossMusic::Audio {
         _hasPending = false;
         _paused = false;
         _resumeRequested = false;
-        if (_engine == nullptr || !fs::exists(fullPath)) {
+        if (_engine == nullptr || !PathExistsUtf8(fullPath)) {
             return;
         }
 
@@ -236,7 +269,7 @@ namespace DynamicBossMusic::Audio {
 
         _activeSound = new ma_sound();
         ma_uint32 flags = MA_SOUND_FLAG_STREAM; // Büyük müzik dosyalarını RAM'i şişirmeden stream eder
-        ma_result res = ma_sound_init_from_file(_engine, fullPath.c_str(), flags, nullptr, nullptr, _activeSound);
+        ma_result res = InitSoundFromFilePath(_engine, fullPath, flags, _activeSound);
         if (res != MA_SUCCESS) {
             delete _activeSound;
             _activeSound = nullptr;
@@ -334,7 +367,7 @@ namespace DynamicBossMusic::Audio {
         auto it = _categoryFilePaths.find(category);
         if (it == _categoryFilePaths.end()) return "";
         for (const auto& p : it->second) {
-            if (fs::path(p).filename().string() == trackName) return p;
+            if (PathToUtf8(Utf8ToPath(p).filename()) == trackName) return p;
         }
         return "";
     }
@@ -342,7 +375,7 @@ namespace DynamicBossMusic::Audio {
     void AudioEngine::StartSoundLocked(const std::string& fullPath, const std::string& displayName, float fadeInSec) {
         _activeSound = new ma_sound();
         ma_uint32 flags = MA_SOUND_FLAG_STREAM;
-        ma_result res = ma_sound_init_from_file(_engine, fullPath.c_str(), flags, nullptr, nullptr, _activeSound);
+        ma_result res = InitSoundFromFilePath(_engine, fullPath, flags, _activeSound);
         if (res != MA_SUCCESS) {
             delete _activeSound;
             _activeSound = nullptr;

@@ -1,4 +1,19 @@
-# Changelog
+﻿# Changelog
+
+## 1.0.2 (2026-12-12)
+- **Music path fix (unified):** Folder creation and track scanning now use a single shared base path constant: `Data/Music/DynamicMusic` (relative to Skyrim root). This prevents duplicate-prefix path issues and keeps creation/scanning consistent.
+- **Legacy path removed:** Removed legacy `Data/Music/DynamicBoss` scanning/creation support (mod now uses only `Data/Music/DynamicMusic`).
+- **Case-insensitive extensions:** Audio scanner now accepts mixed-case extensions (`.mp3/.MP3/.wav/.WAV/.ogg/.flac`).
+- **Unicode-safe paths:** Track paths/filenames are handled as UTF-8 and miniaudio loads files via wide paths on Windows, improving non-ASCII filename/path compatibility.
+- **Combat/ambient transition fixes:**
+  - Boss validation runs even when ambient music is disabled, so combat music stops correctly when the boss dies/combat ends.
+  - Hit handling ends the encounter immediately when boss HP reaches 0 / dead.
+  - `EndBossEncounter()` no longer exits early when the active-boss list was already cleared, ensuring music stop/reset always runs.
+  - Added separate `Combat <-> Ambient Fade (sec)` slider and config value (`combatAmbientFadeDuration`).
+- **Ambient/city fixes:**
+  - City music no longer continues outside walled city exteriors in Tamriel worldspace.
+  - Ambient re-check now considers both location and cell changes.
+  - When no ambient category applies, audio is stopped (including paused remnants) and ambient state is reset.
 
 ## 1.0.1 (2026-11-24) - Bugfixes
 - Ambient: city music no longer continues in inns/open world; location change and interior checks fixed.

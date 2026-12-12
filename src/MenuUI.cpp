@@ -44,7 +44,7 @@ namespace DynamicBossMusic::UI {
         ImGuiMCP::SameLine();
         ImGuiMCP::TextDisabled("(?)");
         if (ImGuiMCP::IsItemHovered()) {
-            ImGuiMCP::SetTooltip("Automatically plays custom boss themes from Data\\Music\\DynamicBoss\\");
+            ImGuiMCP::SetTooltip("Automatically plays custom boss/ambient music from Data/Music/DynamicMusic/");
         }
 
         ImGuiMCP::Separator();
