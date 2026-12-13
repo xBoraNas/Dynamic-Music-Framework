@@ -1,6 +1,6 @@
 ﻿# Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-13)
 - **Shared Library tab:** `Library/` tracks now have their own top-level tab instead of being buried in Categories & Tracks. Each track has a **Send to...** menu where it can be assigned to any number of world zones (`Inns`, `Cities`, `Shops`, `Dungeons`, `Towns`, `Exploration`) or combat categories. Assigned tracks join that category's rotation without copying the file.
 - **Library assignments are persistent:** Destinations are saved under `libraryAssignments` in `DynamicBossMusic.json` using relative track refs.
 - **Library-aware playback:** Category playback, boss fallback resolution, and ambient `Towns`/`Cities` fallback now account for assigned Library tracks and their enabled/disabled state.
