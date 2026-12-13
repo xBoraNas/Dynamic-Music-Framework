@@ -3,6 +3,8 @@
 #include "MusicDetector.h"
 #include "MenuUI.h"
 
+#include <SKSE/SKSE.h>
+
 #include <chrono>
 #include <algorithm>
 
@@ -113,16 +115,31 @@ namespace DynamicBossMusic::Ambient {
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) return false;
 
+        // Primary detection: OStim adds its scene/excitement factions to actors
+        // participating in a scene. OStimExcitementFaction is the faction other
+        // mods use to test for "in scene".
         for (auto* faction : _ostimSceneFactions) {
             if (faction && player->IsInFaction(faction)) {
                 return true;
             }
         }
 
-        // Fallback: if we couldn't identify a faction, detect common OStim scene menus.
-        if (_ostimSceneFactions.empty()) {
-            if (auto* ui = RE::UI::GetSingleton()) {
-                return ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu");
+        // Keyword fallback used across OStim/OSex builds.
+        for (const char* keyword : {
+                 "OStimScene", "OStimSceneKeyword", "OStimActive",
+                 "OStimExcitement", "OSexScene" }) {
+            if (player->HasKeywordString(keyword)) {
+                return true;
+            }
+        }
+
+        // Menu fallback: scene-specific menus only exist while a scene is active.
+        if (auto* ui = RE::UI::GetSingleton()) {
+            if (ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu")) {
+                return true;
+            }
+            if (_ostimSceneFactions.empty() && ui->IsMenuOpen("OStim")) {
+                return true;
             }
         }
 
@@ -130,7 +147,17 @@ namespace DynamicBossMusic::Ambient {
     }
 
     void AmbientDetector::HandleOStimSceneState() {
-        if (!_ostimInstalled) return;
+        if (!_ostimInstalled) {
+            if (_ostimSceneActive || _isPausedByExternalScene) {
+                _ostimSceneActive = false;
+                _isPausedByExternalScene = false;
+                if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+                    Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
+                    SKSE::log::info("OStim scene pause cleared (OStim no longer detected).");
+                }
+            }
+            return;
+        }
 
         // Lazy one-time faction scan on game thread.
         if (!_ostimSceneFactionScanned) {
@@ -147,35 +174,49 @@ namespace DynamicBossMusic::Ambient {
                     if (fileName != "ostim.esp") continue;
 
                     const char* edidRaw = faction->GetFormEditorID();
-                    std::string edid = edidRaw ? edidRaw : "";
-                    std::string lower = ToLower(edid);
-                    // Common OStim scene factions (e.g. OStimActorCountFaction). Keep heuristic narrow.
-                    if (lower.find("ostim") != std::string::npos &&
-                        (lower.find("actor") != std::string::npos || lower.find("scene") != std::string::npos || lower.find("acting") != std::string::npos)) {
+                    std::string lower = ToLower(edidRaw ? edidRaw : "");
+                    // Scene-specific factions only. Generic actor factions can be
+                    // persistent and would otherwise pause music permanently.
+                    if (lower.find("scene") != std::string::npos ||
+                        lower.find("thread") != std::string::npos ||
+                        lower.find("excitement") != std::string::npos ||
+                        lower.find("acting") != std::string::npos ||
+                        lower == "ostimactorcountfaction" ||
+                        lower == "osexactorfaction") {
                         _ostimSceneFactions.push_back(faction);
                     }
                 }
             }
-            // As a fallback, try known editor IDs directly.
-            if (_ostimSceneFactions.empty()) {
-                if (auto* f = RE::TESForm::LookupByEditorID<RE::TESFaction>("OStimActorCountFaction")) {
-                    _ostimSceneFactions.push_back(f);
+
+            // Direct lookups also cover records injected by other plugins where
+            // GetFile(0) is not OStim.esp.
+            for (const char* edid : {
+                     "OStimExcitementFaction", "OStimSceneFaction",
+                     "OStimActorCountFaction", "OStimSceneActorFaction",
+                     "OSexActorFaction", "OStimThreadFaction" }) {
+                if (auto* faction = RE::TESForm::LookupByEditorID<RE::TESFaction>(edid)) {
+                    if (std::find(_ostimSceneFactions.begin(), _ostimSceneFactions.end(), faction) == _ostimSceneFactions.end()) {
+                        _ostimSceneFactions.push_back(faction);
+                    }
                 }
             }
+
+            SKSE::log::info("OStim scene detection: cached {} scene faction(s).", _ostimSceneFactions.size());
         }
 
-        const bool settingEnabled = UI::Settings.autoPauseOStim;
+        const bool settingEnabled = UI::Settings.enabled && UI::Settings.autoPauseOStim;
 
-        // If user disabled mid-scene while paused, resume immediately.
+        // If the user disabled the plugin/auto-pause mid-scene, resume immediately.
         if (!settingEnabled) {
-            if (_ostimSceneActive) {
+            if (_ostimSceneActive || _isPausedByExternalScene) {
                 _ostimSceneActive = false;
+                _isPausedByExternalScene = false;
                 if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
                     Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
-                    // Re-evaluate context now that scene pause is cleared.
-                    _lastLocationFormID = 0;
-                    _lastCellFormID = 0;
+                    SKSE::log::info("OStim scene pause disabled: resuming custom music.");
                 }
+                _lastLocationFormID = 0;
+                _lastCellFormID = 0;
             }
             return;
         }
@@ -183,30 +224,24 @@ namespace DynamicBossMusic::Ambient {
         const bool inScene = IsPlayerInOStimScene();
         if (inScene && !_ostimSceneActive) {
             _ostimSceneActive = true;
+            _isPausedByExternalScene = true;
+            SKSE::log::info("OStim scene start detected: fading out and pausing dynamic music.");
             Audio::AudioEngine::GetSingleton().SetScenePaused(true, 0.8f);
         } else if (!inScene && _ostimSceneActive) {
             _ostimSceneActive = false;
+            _isPausedByExternalScene = false;
 
-            bool combatOrBoss = false;
-            if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-                combatOrBoss = player->IsInCombat() || DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive();
-            }
-
+            // Resume the track that was playing before the scene. Combat/town
+            // transitions are re-evaluated by the normal logic immediately after.
             if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
-                if (combatOrBoss) {
-                    // Context changed to combat/boss during scene: drop paused ambient track.
-                    Audio::AudioEngine::GetSingleton().ResetScenePause();
-                    Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
-                } else {
-                    Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
-                }
+                Audio::AudioEngine::GetSingleton().SetScenePaused(false, 0.8f);
+                SKSE::log::info("OStim scene end detected: resuming dynamic music.");
             }
 
-            // Force ambient/combat context re-evaluation on next checks.
+            // Force a location re-check, but keep _ambientPlaying/_currentCategory
+            // so the same paused town/world track is kept if context is unchanged.
             _lastLocationFormID = 0;
             _lastCellFormID = 0;
-            _ambientPlaying = false;
-            _currentCategory = "None";
         }
     }
 
@@ -230,8 +265,8 @@ namespace DynamicBossMusic::Ambient {
                         const char* edid = ws->GetFormEditorID();
                         std::string wsName = edid ? edid : "";
                         if (wsName == "Tamriel") {
-                            // Sur disi kirsal alan: sehirl muzigini sonlandir
-                            return "";
+                            // Outside the city walls: wilderness/exploration.
+                            return "Exploration";
                         }
                     }
                     return "Cities";
@@ -239,13 +274,14 @@ namespace DynamicBossMusic::Ambient {
                 return "";
             }
             if (loc->HasKeywordString("LocTypeTown")) {
-                if (!interior) return "Cities";
+                if (!interior) return "Towns";
                 return "";
             }
+            if (!interior) return "Exploration";
             return "";
         }
 
-        if (!cell->IsInteriorCell()) return "";
+        if (!cell->IsInteriorCell()) return "Exploration";
 
         const char* cellName = cell->GetName();
         std::string name = cellName ? cellName : "";
@@ -257,14 +293,17 @@ namespace DynamicBossMusic::Ambient {
     }
 
     void AmbientDetector::CheckNow() {
-        DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ValidateActiveBosses();
+        // External scene pause (OStim) must be handled before any combat, boss,
+        // town, inn or exploration logic. While a scene is active we return early
+        // so world music cannot restart or override the paused track.
+        HandleOStimSceneState();
 
         if (!UI::Settings.enabled) return;
-
-        HandleOStimSceneState();
         if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
             return;
         }
+
+        DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ValidateActiveBosses();
 
         if (UI::Settings.enableAmbient != _wasEnabled) {
             _wasEnabled = UI::Settings.enableAmbient;
@@ -330,14 +369,22 @@ namespace DynamicBossMusic::Ambient {
             return;
         }
 
-        bool hasEnabled = false;
-        if (UI::CategoryTracks.count(category) > 0) {
-            for (const auto& t : UI::CategoryTracks[category]) {
-                std::string key = category + "|" + t;
-                if (UI::DisabledTracks.count(key) == 0) { hasEnabled = true; break; }
+        auto hasEnabledTracks = [](const std::string& cat) {
+            auto it = UI::CategoryTracks.find(cat);
+            if (it == UI::CategoryTracks.end()) return false;
+            for (const auto& t : it->second) {
+                if (UI::DisabledTracks.count(cat + "|" + t) == 0) return true;
             }
+            return false;
+        };
+
+        // Towns falls back to Cities for users who keep all town music in the
+        // legacy Cities folder. Exploration only plays when tracks exist.
+        if (category == "Towns" && !hasEnabledTracks(category) && hasEnabledTracks("Cities")) {
+            category = "Cities";
         }
-        if (!hasEnabled) {
+
+        if (!hasEnabledTracks(category)) {
             if (Audio::AudioEngine::GetSingleton().IsPlaying()) {
                 Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
             }
@@ -359,8 +406,8 @@ namespace DynamicBossMusic::Ambient {
 
     void AmbientDetector::PollLoop() {
         while (_running) {
-            std::this_thread::sleep_for(std::chrono::seconds(2));
-            if (!UI::Settings.enabled) continue;
+            // Poll frequently so OStim scene start/end is reflected quickly.
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
             auto* task = SKSE::GetTaskInterface();
             if (!task) continue;
@@ -383,6 +430,7 @@ namespace DynamicBossMusic::Ambient {
 
     void AmbientDetector::ResetOStimSceneState() {
         _ostimSceneActive = false;
+        _isPausedByExternalScene = false;
         _ostimSceneFactionScanned = false;
         _ostimSceneFactions.clear();
     }

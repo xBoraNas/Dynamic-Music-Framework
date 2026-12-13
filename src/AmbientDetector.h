@@ -48,6 +48,7 @@ namespace DynamicBossMusic::Ambient {
         // OStim soft integration (zero dependency)
         bool _ostimInstalled = false;
         bool _ostimSceneActive = false;
+        bool _isPausedByExternalScene = false;
         bool _ostimSceneFactionScanned = false;
         std::vector<RE::TESFaction*> _ostimSceneFactions;
     };

@@ -1,5 +1,23 @@
 ﻿# Changelog
 
+## 1.1.1 (2026-12-13)
+- **Fixed duplicate `Data/Data` path resolution:** Replaced `std::filesystem::relative()` (which uses `weakly_canonical()` internally) with lexical, MO2-safe prefix stripping. Stored track refs that already contain `Data/Music/DynamicMusic/` (or the legacy `DynamicBoss` root) are normalized back to a relative ref before resolving, so resolution can never produce `Data/Music/DynamicMusic/Data/...`.
+- **Fixed OStim auto-pause not stopping town/world music:** The scene-pause fade-out is now processed while the scene is active instead of being skipped, so the current miniaudio track actually fades out and stops. `Stop()` no longer clears the scene-pause flag, and pending crossfades cannot start during a scene.
+- **Improved OStim scene detection:** Checks `OStimExcitementFaction`/`OStimSceneFaction` and other scene factions from `OStim.esp`, plus scene keywords and menus. Pause/resume events are logged with `SKSE::log::info`.
+- **Clean scene-end resume:** The paused track resumes with a fade-in instead of immediately crossfading to a different random world track. The OStim check now runs at the top of the ambient/combat update so world music cannot restart or override the paused track.
+- **Assignment safety:** Merely selecting an NPC in the Boss & NPC Assignments tab no longer makes them a boss; only overrides with actual track/category assignments affect gameplay.
+- **World ambient categories wired up:** `Towns` now plays in small-town exteriors (falling back to `Cities` when empty), and `Exploration` plays in the wilderness when tracks are provided. City interiors and walls keep using `Cities`.
+- **Pause/crossfade interaction:** A pending track change requested while playback is paused (dialogue or scene) now starts correctly when playback resumes instead of being dropped.
+
+## 1.1.0 (2026-12-13)
+- **MO2 VFS-safe scanning:** Removed canonical-path dependence and switched to wide/relative scanning under `Data/Music/DynamicMusic` with `skip_permission_denied`, so tracks in separate MO2 mod folders are discovered without moving files to `Overwrite`.
+- **Default folder creation behavior:** Default music folders are created only when the root `Data/Music/DynamicMusic` folder is missing (reduces Overwrite pollution in MO2).
+- **Expanded combat categories:** Added support for `Combat/General`, `Bosses`, `LegendaryDragons`, `Undead`, `Daedra`, `Dwarven`, `Falmer`, `Ghosts`, `Spriggans`, `Creatures`, `Animals`, `GiantsTrolls`, `CivilWar`, `NPCs`, plus `Library/` and `World/` scanning (with legacy path compatibility).
+- **Smart combat fallback chain:** Boss/category resolution now falls back cleanly (e.g. `LegendaryDragons -> Dragons -> Bosses -> General/GeneralBoss`; other categories -> `Bosses`/`General` as appropriate).
+- **Zero-copy boss overrides (JSON):** Added `Data/SKSE/Plugins/DynamicMusicFramework/boss_overrides.json` (FormID-keyed) for Phase 1/Phase 2 track assignments using relative track refs (no file duplication). Missing refs are skipped safely.
+- **New SKSE Menu tab:** Added searchable Boss/NPC assignment UI (name/editorID/formID), crosshair/nearby-target selection, and multi-select Phase 1 / Phase 2 track assignment with preview.
+- **OStim compatibility preserved:** Existing OStim auto-pause soft integration remains intact; new track selection/Phase 2 transitions respect scene-paused state.
+
 ## 1.0.3 (2026-12-12)
 - **OStim soft integration (optional, zero dependency):** If `OStim.esp` is detected at `kDataLoaded`, custom music can auto-pause during OStim scenes and resume afterward (no OStim master/hard dependency).
 - **Scene pause behavior:** Music fades out smoothly, the miniaudio playback cursor is preserved (pause/resume without restarting the track), and new combat/ambient tracks are blocked while scene pause is active.

@@ -13,7 +13,10 @@ struct ma_sound;
 
 namespace DynamicBossMusic::Audio {
 
-    inline const std::filesystem::path kMusicBasePath = std::filesystem::path("Data") / "Music" / "DynamicMusic";
+    // Single normalized music root. All track refs are stored relative to this
+    // folder and must never be prefixed with Data/ a second time.
+    inline constexpr wchar_t kMusicBasePathW[] = L"Data\\Music\\DynamicMusic";
+    inline const std::filesystem::path kMusicBasePath{ kMusicBasePathW };
 
     class AudioEngine {
     public:
@@ -25,15 +28,17 @@ namespace DynamicBossMusic::Audio {
         bool Initialize();
         void Shutdown();
 
-        // Data/Music/DynamicMusic altındaki klasörleri oluşturur ve tarar
+        // Data/Music/DynamicMusic altindaki klasorleri tarar (MO2 VFS-safe)
         void ScanDirectories();
 
         // Oynatma kontrolleri
         void PlayRandomFromCategory(std::string category, float fadeInSec = 2.0f);
-        void PlayFile(const std::string& fullPath, const std::string& displayName, float fadeInSec = 2.0f);
+        void PlayRandomFromCategories(const std::vector<std::string>& categories, float fadeInSec = 2.0f);
+        void PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec = 2.0f, const std::string& contextName = "");
+        void PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec = 2.0f);
         void Stop(float fadeOutSec = 2.0f);
 
-        // Oyun içi durum güncellemeleri
+        // Oyun ici durum guncellemeleri
         void SetMasterVolume(float volume);
         void SetPaused(bool paused, float customFadeSec = -1.0f);
         void SetDialogueOpen(bool open);
@@ -43,6 +48,13 @@ namespace DynamicBossMusic::Audio {
         bool IsPlaying() const;
         std::string GetCurrentTrackName() const;
         std::string GetTrackFullPath(const std::string& category, const std::string& trackName) const;
+
+        // Relative-path helpers (refs are relative to Data/Music/DynamicMusic, forward slashes)
+        static std::string NormalizeTrackRef(std::string ref);
+        static std::filesystem::path ResolveTrackRef(const std::string& ref);
+        std::vector<std::string> GetAllTrackRefs() const;
+        std::vector<std::string> GetTrackRefsForCategory(const std::string& category) const;
+        bool HasTracksForCategory(const std::string& category) const;
 
     private:
         AudioEngine() = default;

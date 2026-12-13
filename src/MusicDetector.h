@@ -3,6 +3,7 @@
 #include <RE/Skyrim.h>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace DynamicBossMusic::Combat {
 
@@ -36,6 +37,10 @@ namespace DynamicBossMusic::Combat {
 
         bool IsBossActor(RE::Actor* a_actor) const;
         std::string ResolveCategoryForBoss(RE::Actor* a_actor) const;
+        std::vector<std::string> ResolvePhaseTracks(RE::Actor* a_boss, bool phase2) const;
+        std::string GetActorFormKey(RE::Actor* a_actor) const;
+        std::string GetActorEditorId(RE::Actor* a_actor) const;
+        std::string GetBestBossName(RE::Actor* a_actor) const;
         void StartBossEncounter(RE::Actor* a_boss);
         void EndBossEncounter();
         void SuppressVanillaCombatMusic();
@@ -43,5 +48,9 @@ namespace DynamicBossMusic::Combat {
         std::unordered_set<RE::FormID> _activeBosses;
         RE::FormID _primaryBossFormID = 0;
         bool _phase2Triggered = false;
+        std::string _currentBossFormKey;
+        std::string _currentBossEditorId;
+        std::string _currentBossName;
+        std::string _currentCategory;
     };
 }

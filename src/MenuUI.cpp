@@ -5,7 +5,13 @@
 #include "ConfigManager.h"
 #include "SKSEMCP/utils.hpp"
 
+#include <RE/Skyrim.h>
+
 #include <cstring>
+#include <cstdio>
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 
 namespace DynamicBossMusic::UI {
     using ImVec2 = ImGuiMCP::ImVec2;
@@ -27,6 +33,8 @@ namespace DynamicBossMusic::UI {
                 Combat::MusicDetector::GetSingleton()->ForceEndEncounter();
                 Ambient::AmbientDetector::GetSingleton()->StopCurrent();
                 Ambient::AmbientDetector::GetSingleton()->ResetState();
+                Ambient::AmbientDetector::GetSingleton()->ResetOStimSceneState();
+                Audio::AudioEngine::GetSingleton().ResetScenePause();
                 Audio::AudioEngine::GetSingleton().Stop(Settings.fadeDuration);
             } else {
                 Ambient::AmbientDetector::GetSingleton()->NotifySettingChanged();
@@ -127,148 +135,260 @@ namespace DynamicBossMusic::UI {
                     Audio::AudioEngine::GetSingleton().ScanDirectories();
                 }
                 ImGuiMCP::SameLine();
-                ImGuiMCP::TextDisabled("Path: Data\\Music\\DynamicMusic\\{Combat,Ambient}\\<Category>\\");
+                ImGuiMCP::TextDisabled("Root: Data/Music/DynamicMusic (MO2 VFS-safe)");
 
                 ImGuiMCP::Spacing();
-
                 if (ImGuiMCP::BeginTabBar("CatTypeTabs")) {
-                    // Combat
-                    if (ImGuiMCP::BeginTabItem("Combat")) {
-                        if (SelectedCategory == "Inns" || SelectedCategory == "Cities" || SelectedCategory == "Shops" || SelectedCategory == "Dungeons") SelectedCategory = "Dragons";
-                        ImGuiMCP::BeginChild("CombatCatList", ImVec2(200, 320), true);
-                        for (const auto& cat : Categories) {
-                            if (cat == "Inns" || cat == "Cities" || cat == "Shops" || cat == "Dungeons") continue;
-                            bool isSelected = (SelectedCategory == cat);
-                            if (ImGuiMCP::Selectable(cat.c_str(), isSelected)) SelectedCategory = cat;
+                    auto renderCategoryList = [&](bool ambientTab) {
+                        if (ImGuiMCP::BeginChild(ambientTab ? "AmbientCatList" : "CombatCatList", ImVec2(220, 340), true)) {
+                            for (const auto& cat : Categories) {
+                                bool isAmbient = (cat == "Inns" || cat == "Cities" || cat == "Shops" || cat == "Dungeons" || cat == "Towns" || cat == "Exploration");
+                                bool isLibrary = (cat == "Library");
+                                if (ambientTab) {
+                                    if (!(isAmbient)) continue;
+                                } else {
+                                    if (isAmbient || isLibrary) continue;
+                                }
+                                bool isSelected = (SelectedCategory == cat);
+                                if (ImGuiMCP::Selectable(cat.c_str(), isSelected)) SelectedCategory = cat;
+                            }
+                            // Library visible in combat tab bottom
+                            if (!ambientTab) {
+                                ImGuiMCP::Separator();
+                                bool isSelected = (SelectedCategory == "Library");
+                                if (ImGuiMCP::Selectable("Library (shared)", isSelected)) SelectedCategory = "Library";
+                            }
+                            ImGuiMCP::EndChild();
                         }
-                        ImGuiMCP::EndChild();
                         ImGuiMCP::SameLine();
-                        ImGuiMCP::BeginChild("CombatTrackList", ImVec2(0, 320), true);
-                        ImGuiMCP::Text("Tracks in [%s]:", SelectedCategory.c_str());
-                        ImGuiMCP::Separator();
-                        auto& tracks = CategoryTracks[SelectedCategory];
-                        if (tracks.empty()) ImGuiMCP::TextDisabled("No audio files found (.mp3, .wav, .ogg, .flac)");
-                        else for (const auto& track : tracks) {
-                            std::string key = SelectedCategory + "|" + track;
-                            bool enabled = (UI::DisabledTracks.count(key) == 0);
-                            if (ImGuiMCP::Checkbox(("##chk" + track).c_str(), &enabled)) {
-                                if (enabled) UI::DisabledTracks.erase(key);
-                                else UI::DisabledTracks.insert(key);
-                                Config::Save();
-                                if (!enabled && Audio::AudioEngine::GetSingleton().GetCurrentTrackName() == track) {
-                                    Audio::AudioEngine::GetSingleton().Stop(UI::Settings.fadeDuration);
+                        if (ImGuiMCP::BeginChild(ambientTab ? "AmbientTrackList" : "CombatTrackList", ImVec2(0, 340), true)) {
+                            ImGuiMCP::Text("Tracks in [%s]:", SelectedCategory.c_str());
+                            ImGuiMCP::Separator();
+                            auto& tracks = CategoryTracks[SelectedCategory];
+                            if (tracks.empty()) ImGuiMCP::TextDisabled("No audio files found (.mp3, .wav, .ogg, .flac)");
+                            else for (const auto& track : tracks) {
+                                std::string key = SelectedCategory + "|" + track;
+                                bool enabled = (UI::DisabledTracks.count(key) == 0);
+                                std::string label = "##chk_" + key;
+                                if (ImGuiMCP::Checkbox(label.c_str(), &enabled)) {
+                                    if (enabled) UI::DisabledTracks.erase(key);
+                                    else UI::DisabledTracks.insert(key);
+                                    Config::Save();
+                                    if (!enabled && Audio::AudioEngine::GetSingleton().GetCurrentTrackName() == std::filesystem::path(track).filename().string()) {
+                                        Audio::AudioEngine::GetSingleton().Stop(UI::Settings.fadeDuration);
+                                    }
+                                }
+                                ImGuiMCP::SameLine();
+                                ImGuiMCP::Text("%s", track.c_str());
+                                ImGuiMCP::SameLine(ImGuiMCP::GetWindowWidth() - 90);
+                                std::string btnLabel = "Play##" + key;
+                                if (ImGuiMCP::SmallButton(btnLabel.c_str())) {
+                                    std::string fullPath = Audio::AudioEngine::GetSingleton().GetTrackFullPath(SelectedCategory, track);
+                                    if (fullPath.empty()) fullPath = track;
+                                    Audio::AudioEngine::GetSingleton().PlayFile(fullPath, std::filesystem::path(track).filename().string(), 0.3f);
                                 }
                             }
-                            ImGuiMCP::SameLine();
-                            ImGuiMCP::Text("%s", track.c_str());
-                            ImGuiMCP::SameLine(ImGuiMCP::GetWindowWidth() - 75);
-                            std::string btnLabel = "Play##" + track;
-                            if (ImGuiMCP::SmallButton(btnLabel.c_str())) {
-                                std::string fullPath = Audio::AudioEngine::GetSingleton().GetTrackFullPath(SelectedCategory, track);
-                                Audio::AudioEngine::GetSingleton().PlayFile(fullPath, track, 0.3f);
-                            }
+                            ImGuiMCP::EndChild();
                         }
-                        ImGuiMCP::EndChild();
+                    };
+
+                    if (ImGuiMCP::BeginTabItem("Combat")) {
+                        renderCategoryList(false);
                         ImGuiMCP::EndTabItem();
                     }
-                    // Ambient
-                    if (ImGuiMCP::BeginTabItem("Ambient / Zones")) {
-                        if (!(SelectedCategory == "Inns" || SelectedCategory == "Cities" || SelectedCategory == "Shops" || SelectedCategory == "Dungeons")) SelectedCategory = "Inns";
-                        ImGuiMCP::BeginChild("AmbientCatList", ImVec2(200, 320), true);
-                        for (const auto& cat : Categories) {
-                            if (!(cat == "Inns" || cat == "Cities" || cat == "Shops" || cat == "Dungeons")) continue;
-                            bool isSelected = (SelectedCategory == cat);
-                            if (ImGuiMCP::Selectable(cat.c_str(), isSelected)) SelectedCategory = cat;
-                        }
-                        ImGuiMCP::EndChild();
-                        ImGuiMCP::SameLine();
-                        ImGuiMCP::BeginChild("AmbientTrackList", ImVec2(0, 320), true);
-                        ImGuiMCP::Text("Tracks in [%s]:", SelectedCategory.c_str());
-                        ImGuiMCP::Separator();
-                        auto& tracks = CategoryTracks[SelectedCategory];
-                        if (tracks.empty()) ImGuiMCP::TextDisabled("No audio files found (.mp3, .wav, .ogg, .flac)");
-                        else for (const auto& track : tracks) {
-                            std::string key = SelectedCategory + "|" + track;
-                            bool enabled = (UI::DisabledTracks.count(key) == 0);
-                            if (ImGuiMCP::Checkbox(("##chk" + track).c_str(), &enabled)) {
-                                if (enabled) UI::DisabledTracks.erase(key);
-                                else UI::DisabledTracks.insert(key);
-                                Config::Save();
-                                if (!enabled && Audio::AudioEngine::GetSingleton().GetCurrentTrackName() == track) {
-                                    Audio::AudioEngine::GetSingleton().Stop(UI::Settings.fadeDuration);
-                                }
-                            }
-                            ImGuiMCP::SameLine();
-                            ImGuiMCP::Text("%s", track.c_str());
-                            ImGuiMCP::SameLine(ImGuiMCP::GetWindowWidth() - 75);
-                            std::string btnLabel = "Play##" + track;
-                            if (ImGuiMCP::SmallButton(btnLabel.c_str())) {
-                                std::string fullPath = Audio::AudioEngine::GetSingleton().GetTrackFullPath(SelectedCategory, track);
-                                Audio::AudioEngine::GetSingleton().PlayFile(fullPath, track, 0.3f);
-                            }
-                        }
-                        ImGuiMCP::EndChild();
+                    if (ImGuiMCP::BeginTabItem("Ambient / World")) {
+                        renderCategoryList(true);
                         ImGuiMCP::EndTabItem();
                     }
                     ImGuiMCP::EndTabBar();
                 }
-
                 ImGuiMCP::EndTabItem();
             }
 
             // =================================================================
-            // SEKME 3: BOSS OVERRIDES
+            // SEKME 3: BOSS & NPC ASSIGNMENTS (zero-copy JSON overrides)
             // =================================================================
-            if (ImGuiMCP::BeginTabItem("Boss Overrides")) {
+            if (ImGuiMCP::BeginTabItem("Boss & NPC Assignments")) {
                 ImGuiMCP::Spacing();
-                ImGuiMCP::TextWrapped(
-                    "Assign specific music categories or tracks to individual bosses (e.g., Alduin, Miraak, Harkon, Karstaag)."
-                );
+                ImGuiMCP::TextWrapped("Assign Phase 1 / Phase 2 tracks to specific NPCs/bosses by FormID. Tracks are referenced by relative path (no file duplication).");
                 ImGuiMCP::Spacing();
 
-                static char newBossBuf[128] = "";
-                ImGuiMCP::InputTextWithHint("##BossName", "Enter Boss Name or grab target...", newBossBuf, sizeof(newBossBuf));
-                ImGuiMCP::SameLine();
-                if (ImGuiMCP::Button("Grab Crosshair Target")) {
-                    std::string targetName = Combat::MusicDetector::GetCrosshairTargetName();
-                    if (!targetName.empty()) {
-                        std::strncpy(newBossBuf, targetName.c_str(), sizeof(newBossBuf) - 1);
-                        newBossBuf[sizeof(newBossBuf) - 1] = '\0';
-                    }
+                static char searchBuf[256] = "";
+                if (BossSearchText.size() >= sizeof(searchBuf)) BossSearchText.resize(sizeof(searchBuf)-1);
+                std::strncpy(searchBuf, BossSearchText.c_str(), sizeof(searchBuf)-1);
+                searchBuf[sizeof(searchBuf)-1] = '\0';
+                if (ImGuiMCP::InputTextWithHint("##BossSearch", "Search by Name, EditorID, or FormID...", searchBuf, sizeof(searchBuf))) {
+                    BossSearchText = searchBuf;
                 }
                 ImGuiMCP::SameLine();
-                if (ImGuiMCP::Button("Add Override") && newBossBuf[0] != '\0') {
-                    Overrides.push_back({ newBossBuf, SelectedCategory, "" });
-                    newBossBuf[0] = '\0';
-                    Config::Save();
-                }
+                ImGuiMCP::Checkbox("Show All NPCs", &BossShowAllNPCs);
 
-                ImGuiMCP::Spacing();
-                ImGuiMCP::Separator();
-
-                if (ImGuiMCP::BeginTable("OverridesTable", 3, ImGuiMCP::ImGuiTableFlags_Borders | ImGuiMCP::ImGuiTableFlags_RowBg)) {
-                    ImGuiMCP::TableSetupColumn("Boss Name");
-                    ImGuiMCP::TableSetupColumn("Assigned Category");
-                    ImGuiMCP::TableSetupColumn("Action", ImGuiMCP::ImGuiTableColumnFlags_WidthFixed, 80.0f);
-                    ImGuiMCP::TableHeadersRow();
-
-                    for (int i = 0; i < static_cast<int>(Overrides.size()); ++i) {
-                        ImGuiMCP::TableNextRow();
-                        ImGuiMCP::TableSetColumnIndex(0);
-                        ImGuiMCP::Text("%s", Overrides[i].bossName.c_str());
-
-                        ImGuiMCP::TableSetColumnIndex(1);
-                        ImGuiMCP::Text("%s", Overrides[i].assignedCategory.c_str());
-
-                        ImGuiMCP::TableSetColumnIndex(2);
-                        std::string delBtn = "Remove##" + std::to_string(i);
-                        if (ImGuiMCP::SmallButton(delBtn.c_str())) {
-                            Overrides.erase(Overrides.begin() + i);
-                            Config::Save();
-                            break;
+                if (ImGuiMCP::Button("Select Current Target / Nearby Boss")) {
+                    RE::Actor* target = nullptr;
+                    if (auto* crosshair = RE::CrosshairPickData::GetSingleton()) {
+                        if (auto ref = crosshair->targetActor.get()) {
+                            target = ref->As<RE::Actor>();
                         }
                     }
-                    ImGuiMCP::EndTable();
+                    if (!target) {
+                        // fallback: player's current combat target
+                        if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+                            auto handle = player->GetActorRuntimeData().currentCombatTarget;
+                            if (auto t = handle.get()) {
+                                target = t->As<RE::Actor>();
+                            }
+                        }
+                    }
+                    if (target) {
+                        auto* base = target->GetActorBase();
+                        RE::TESForm* form = base ? static_cast<RE::TESForm*>(base) : static_cast<RE::TESForm*>(target);
+                        const char* nm = target->GetName();
+                        const char* ed = base ? base->GetFormEditorID() : target->GetFormEditorID();
+                        SelectedBossName = (nm && nm[0]) ? nm : ((ed && ed[0]) ? ed : "");
+                        SelectedBossEditorId = (ed && ed[0]) ? ed : "";
+                        if (form && form->GetFile(0)) {
+                            auto* file = form->GetFile(0);
+                            std::uint32_t raw = form->GetFormID();
+                            std::uint32_t local = raw & 0x00FFFFFFu;
+                            if ((raw & 0xFE000000u) == 0xFE000000u) local = raw & 0x00000FFFu;
+                            char fk[128];
+                            std::snprintf(fk, sizeof(fk), "0x%08X~%s", local, file->fileName);
+                            SelectedBossFormKey = fk;
+                        }
+                    }
+                }
+                ImGuiMCP::SameLine();
+                if (ImGuiMCP::Button("Rescan Tracks")) {
+                    Audio::AudioEngine::GetSingleton().ScanDirectories();
+                }
+
+                // NPC list (filtered)
+                static std::vector<std::pair<std::string, std::string>> npcCache; // label, formKey
+                static bool npcCacheBuilt = false;
+                if (!npcCacheBuilt) {
+                    npcCacheBuilt = true;
+                    npcCache.clear();
+                    if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+                        auto& npcs = dh->GetFormArray<RE::TESNPC>();
+                        npcCache.reserve(std::min<size_t>(npcs.size(), 5000));
+                        for (auto* npc : npcs) {
+                            if (!npc) continue;
+                            const char* ed = npc->GetFormEditorID();
+                            const char* nm = npc->GetName();
+                            std::string editorId = ed ? ed : "";
+                            std::string name = nm ? nm : "";
+                            if (!BossShowAllNPCs && name.empty() && editorId.empty()) continue;
+                            auto* file = npc->GetFile(0);
+                            if (!file) continue;
+                            std::uint32_t raw = npc->GetFormID();
+                            std::uint32_t local = raw & 0x00FFFFFFu;
+                            if ((raw & 0xFE000000u) == 0xFE000000u) local = raw & 0x00000FFFu;
+                            char fk[128];
+                            std::snprintf(fk, sizeof(fk), "0x%08X~%s", local, file->fileName);
+                            std::string label = (name.empty() ? std::string("<Unnamed>") : name) + " | " + (editorId.empty() ? std::string("-") : editorId) + " | " + fk;
+                            npcCache.emplace_back(label, std::string(fk));
+                        }
+                        std::sort(npcCache.begin(), npcCache.end(), [](auto& a, auto& b){ return a.first < b.first; });
+                        if (npcCache.size() > 6000) npcCache.resize(6000);
+                    }
+                }
+                ImGuiMCP::SameLine();
+                if (ImGuiMCP::SmallButton("Rebuild NPC List")) { npcCacheBuilt = false; }
+
+                std::string filter = BossSearchText;
+                std::transform(filter.begin(), filter.end(), filter.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+                if (ImGuiMCP::BeginChild("NPCList", ImVec2(420, 260), true)) {
+                    int shown = 0;
+                    for (const auto& it : npcCache) {
+                        std::string hay = it.first;
+                        std::string hayLower = hay;
+                        std::transform(hayLower.begin(), hayLower.end(), hayLower.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+                        if (!filter.empty() && hayLower.find(filter) == std::string::npos) continue;
+                        bool sel = (SelectedBossFormKey == it.second);
+                        if (ImGuiMCP::Selectable(hay.c_str(), sel)) {
+                            SelectedBossFormKey = it.second;
+                            // parse name/editorId from label best-effort
+                            auto p1 = hay.find(" | ");
+                            auto p2 = (p1 == std::string::npos) ? std::string::npos : hay.find(" | ", p1 + 3);
+                            SelectedBossName = (p1 == std::string::npos) ? hay : hay.substr(0, p1);
+                            SelectedBossEditorId = (p1 == std::string::npos || p2 == std::string::npos) ? "" : hay.substr(p1 + 3, p2 - (p1 + 3));
+                        }
+                        if (++shown >= 300) { ImGuiMCP::TextDisabled("... refine search ..."); break; }
+                    }
+                    if (shown == 0) ImGuiMCP::TextDisabled("No NPC matches.");
+                    ImGuiMCP::EndChild();
+                }
+
+                ImGuiMCP::SameLine();
+                if (ImGuiMCP::BeginChild("BossAssignPanel", ImVec2(0, 260), true)) {
+                    ImGuiMCP::Text("Selected: %s", SelectedBossName.empty() ? "<none>" : SelectedBossName.c_str());
+                    ImGuiMCP::TextDisabled("EditorID: %s", SelectedBossEditorId.empty() ? "-" : SelectedBossEditorId.c_str());
+                    ImGuiMCP::TextDisabled("FormKey:  %s", SelectedBossFormKey.empty() ? "-" : SelectedBossFormKey.c_str());
+
+                    if (!SelectedBossFormKey.empty()) {
+                        // find or create override
+                        UI::BossMusicOverride* ov = nullptr;
+                        for (auto& o : UI::Overrides) { if (o.formKey == SelectedBossFormKey) { ov = &o; break; } }
+                        if (!ov) {
+                            UI::BossMusicOverride novo;
+                            novo.formKey = SelectedBossFormKey;
+                            novo.name = SelectedBossName;
+                            novo.editorId = SelectedBossEditorId;
+                            UI::Overrides.push_back(std::move(novo));
+                            ov = &UI::Overrides.back();
+                        } else {
+                            if (!SelectedBossName.empty()) ov->name = SelectedBossName;
+                            if (!SelectedBossEditorId.empty()) ov->editorId = SelectedBossEditorId;
+                        }
+
+                        auto allRefs = Audio::AudioEngine::GetSingleton().GetAllTrackRefs();
+                        static char trackFilter[128] = "";
+                        ImGuiMCP::InputTextWithHint("##TrackFilter", "Filter tracks...", trackFilter, sizeof(trackFilter));
+                        std::string tf = trackFilter; std::transform(tf.begin(), tf.end(), tf.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+
+                        auto drawTrackList = [&](const char* label, std::vector<std::string>& refs) {
+                            ImGuiMCP::Separator();
+                            ImGuiMCP::Text("%s (%d)", label, (int)refs.size());
+                            if (ImGuiMCP::BeginChild(label, ImVec2(0, 95), true)) {
+                                for (const auto& r : allRefs) {
+                                    std::string rLower = r; std::transform(rLower.begin(), rLower.end(), rLower.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+                                    if (!tf.empty() && rLower.find(tf) == std::string::npos) continue;
+                                    bool checked = std::find(refs.begin(), refs.end(), r) != refs.end();
+                                    std::string chk = std::string("##") + label + "_" + r;
+                                    if (ImGuiMCP::Checkbox(chk.c_str(), &checked)) {
+                                        if (checked) { if (std::find(refs.begin(), refs.end(), r) == refs.end()) refs.push_back(r); }
+                                        else { refs.erase(std::remove(refs.begin(), refs.end(), r), refs.end()); }
+                                        Config::Save();
+                                    }
+                                    ImGuiMCP::SameLine();
+                                    ImGuiMCP::Text("%s", r.c_str());
+                                    ImGuiMCP::SameLine(ImGuiMCP::GetWindowWidth() - 90);
+                                    std::string playBtn = std::string("Play##") + label + "_" + r;
+                                    if (ImGuiMCP::SmallButton(playBtn.c_str())) {
+                                        Audio::AudioEngine::GetSingleton().PlayFile(r, std::filesystem::path(r).filename().string(), 0.2f);
+                                    }
+                                }
+                                ImGuiMCP::EndChild();
+                            }
+                        };
+
+                        drawTrackList("Phase 1 Tracks", ov->phase1);
+                        drawTrackList("Phase 2 Tracks", ov->phase2);
+
+                        if (ImGuiMCP::Button("Save Overrides")) { Config::Save(); }
+                        ImGuiMCP::SameLine();
+                        if (ImGuiMCP::Button("Clear Override for Selected NPC")) {
+                            UI::Overrides.erase(std::remove_if(UI::Overrides.begin(), UI::Overrides.end(), [&](const UI::BossMusicOverride& o){ return o.formKey == SelectedBossFormKey; }), UI::Overrides.end());
+                            Config::Save();
+                        }
+                        ImGuiMCP::SameLine();
+                        if (ImGuiMCP::Button("Stop Preview")) {
+                            Audio::AudioEngine::GetSingleton().Stop(0.2f);
+                        }
+                    } else {
+                        ImGuiMCP::TextDisabled("Select an NPC/boss to assign tracks.");
+                    }
+                    ImGuiMCP::EndChild();
                 }
 
                 ImGuiMCP::EndTabItem();

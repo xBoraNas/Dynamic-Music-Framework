@@ -15,35 +15,49 @@ namespace DynamicBossMusic::UI {
         bool muteVanillaCombat = true;
 
         bool enablePhase2 = true;
-        float phase2HealthThreshold = 0.50f; // %50 can
+        float phase2HealthThreshold = 0.50f;
         bool randomizeTracks = true;
 
         bool enableAmbient = false;
         bool autoPauseOStim = true;
     };
 
-    // Ã–zel Boss -> ÅžarkÄ± / Kategori eÅŸleÅŸtirmesi
-    struct BossOverride {
-        std::string bossName;
+    // Boss/NPC override (zero-copy refs relative to Data/Music/DynamicMusic)
+    struct BossMusicOverride {
+        std::string formKey;      // "0x00ABCDEF~Plugin.esp" (ActorBase)
+        std::string name;
+        std::string editorId;
+        std::vector<std::string> phase1; // relative track refs
+        std::vector<std::string> phase2; // relative track refs
+        // Legacy fields (read compat)
         std::string assignedCategory;
-        std::string assignedTrack; // BoÅŸsa kategoriden rastgele Ã§alar
+        std::string assignedTrack;
     };
 
     inline ModSettings Settings;
-    inline std::vector<BossOverride> Overrides;
+    inline std::vector<BossMusicOverride> Overrides;
 
     // ArayÃ¼z Ã¶nizleme durumu
     inline std::string CurrentlyPlayingTrack = "None";
 
     // Soft integrations
     inline bool OStimInstalled = false;
-    inline std::string SelectedCategory = "Dragons";
+    inline std::string SelectedCategory = "General";
     inline std::vector<std::string> Categories = {
-        "Dragons", "DragonPriests", "Vampires", "UniqueBosses", "Phase2", "GeneralBoss",
-        "Inns", "Cities", "Shops", "Dungeons"
+        "General", "Phase2", "Bosses",
+        "Dragons", "LegendaryDragons", "Undead", "Vampires", "Daedra", "Dwarven", "Falmer", "Ghosts", "Spriggans",
+        "Creatures", "Animals", "GiantsTrolls", "CivilWar", "NPCs",
+        "Towns", "Inns", "Exploration", "Cities", "Shops", "Dungeons", "Library"
     };
     inline std::unordered_map<std::string, std::vector<std::string>> CategoryTracks;
     inline std::set<std::string> DisabledTracks; // "category|filename"
+
+    // Boss/NPC assignment UI state
+    inline std::string BossSearchText;
+    inline bool BossShowAllNPCs = false;
+    inline std::string SelectedBossFormKey;
+    inline std::string SelectedBossName;
+    inline std::string SelectedBossEditorId;
 
     void RegisterMenu();
     void __stdcall RenderMainMenu();
