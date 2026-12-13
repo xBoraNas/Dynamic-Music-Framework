@@ -370,12 +370,7 @@ namespace DynamicBossMusic::Ambient {
         }
 
         auto hasEnabledTracks = [](const std::string& cat) {
-            auto it = UI::CategoryTracks.find(cat);
-            if (it == UI::CategoryTracks.end()) return false;
-            for (const auto& t : it->second) {
-                if (UI::DisabledTracks.count(cat + "|" + t) == 0) return true;
-            }
-            return false;
+            return Audio::AudioEngine::GetSingleton().HasEnabledTracksForCategory(cat);
         };
 
         // Towns falls back to Cities for users who keep all town music in the

@@ -55,6 +55,7 @@ namespace DynamicBossMusic::Audio {
         std::vector<std::string> GetAllTrackRefs() const;
         std::vector<std::string> GetTrackRefsForCategory(const std::string& category) const;
         bool HasTracksForCategory(const std::string& category) const;
+        bool HasEnabledTracksForCategory(const std::string& category) const;
 
     private:
         AudioEngine() = default;

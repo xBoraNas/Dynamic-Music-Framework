@@ -10,6 +10,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 - **Multi-Boss & Follower Support:** Tracks concurrent bosses and triggers music even when a follower initiates combat.
 - **Smart Mod Compatibility:** Automatically pauses for map music mods (`MapMenu`), dialogue, and high-priority scene/bard audio while preventing vanilla or music overhaul tracks from overlapping.
 - **Optional OStim Integration (Soft):** If `OStim.esp` is installed, custom music can automatically fade out/pause during OStim scenes and resume afterward (no hard dependency; toggle shown only when OStim is detected).
+- **Shared Library:** Put a track once in `Library/` and send it to any number of zones/categories (Inns, Cities, Dragons, etc.) from the new **Shared Library** tab — no file duplication.
 - **Live In-Game UI:** Per-track enable/disable checkboxes, audio preview player, shuffle toggle, and 1-click crosshair target boss overrides.
 - **Alt-Tab & Menu Handling:** Automatically pauses when unfocused or inside pause menus, with volume ducking during dialogue.
 - **Zero Dependencies & Native Streaming:** Powered by `miniaudio` (`.mp3`, `.wav`, `.ogg`, `.flac`) in a single standalone DLL with no extra runtime dependencies.
@@ -26,7 +27,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 2. Place your audio files (`.mp3`, `.wav`, `.ogg`, `.flac`) into `Data/Music/DynamicMusic/`:
    - Combat: `Combat/<Category>/` (for example `Combat/General/`, `Combat/Dragons/`, `Combat/Phase2/`)
    - Ambient: `World/<Category>/` or the legacy `Ambient/<Category>/`
-   - Shared library: `Library/` (can be referenced from boss overrides)
+   - Shared library: `Library/` (assign tracks to zones/categories from the **Shared Library** tab; no file duplication)
    - Unique bosses: `UniqueBosses/<BossName>/` (Phase 1) and `UniqueBosses/<BossName>/Phase2/`
 3. Launch Skyrim via SKSE.
 
@@ -42,6 +43,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 - Adjust master volume, fade durations, and Combat/Ambient toggles.
 - Use the **Boss & NPC Assignments** tab to search for NPCs/bosses, assign categories or specific tracks, or assign the current crosshair target.
 - Use the **Categories & Tracks** tab (Combat / Ambient) to preview and enable/disable individual tracks.
+- Use the **Shared Library** tab to preview `Library/` tracks and click **Send to...** to add a track to any number of zones/categories. Click an assigned category again to remove it. Shared tracks are rotated together with that category's own files.
 - Boss/NPC assignments and track refs are stored in `Data/SKSE/Plugins/DynamicMusicFramework/boss_overrides.json`; settings stay in `Data/SKSE/Plugins/DynamicBossMusic.json`.
 
 ## Build

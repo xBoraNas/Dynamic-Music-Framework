@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <fstream>
 #include <filesystem>
+#include <algorithm>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -94,6 +95,23 @@ namespace DynamicBossMusic::Config {
                         UI::DisabledTracks.clear();
                         for (const auto& t : j["disabledTracks"]) UI::DisabledTracks.insert(t.get<std::string>());
                     }
+                    if (j.contains("libraryAssignments") && j["libraryAssignments"].is_object()) {
+                        UI::LibraryAssignments.clear();
+                        for (auto it = j["libraryAssignments"].begin(); it != j["libraryAssignments"].end(); ++it) {
+                            std::string ref = Audio::AudioEngine::NormalizeTrackRef(it.key());
+                            if (ref.empty()) continue;
+                            std::vector<std::string> cats;
+                            if (it.value().is_array()) {
+                                for (const auto& c : it.value()) {
+                                    if (!c.is_string()) continue;
+                                    std::string cat = c.get<std::string>();
+                                    if (cat.empty() || cat == "Library") continue;
+                                    if (std::find(cats.begin(), cats.end(), cat) == cats.end()) cats.push_back(cat);
+                                }
+                            }
+                            if (!cats.empty()) UI::LibraryAssignments[ref] = std::move(cats);
+                        }
+                    }
 
                     // Legacy migration source (old config had overrides array)
                     std::error_code ec;
@@ -143,6 +161,18 @@ namespace DynamicBossMusic::Config {
             json disabledArr = json::array();
             for (const auto& t : UI::DisabledTracks) disabledArr.push_back(t);
             j["disabledTracks"] = disabledArr;
+            json libAssign = json::object();
+            for (const auto& [ref, cats] : UI::LibraryAssignments) {
+                if (cats.empty()) continue;
+                std::string nr = Audio::AudioEngine::NormalizeTrackRef(ref);
+                if (nr.empty()) continue;
+                json arr = json::array();
+                for (const auto& c : cats) {
+                    if (!c.empty() && c != "Library") arr.push_back(c);
+                }
+                if (!arr.empty()) libAssign[nr] = arr;
+            }
+            j["libraryAssignments"] = libAssign;
             std::ofstream file(kConfigPath);
             if (file.is_open()) file << j.dump(4);
         } catch (...) {}

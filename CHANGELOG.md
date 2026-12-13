@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## Unreleased
+- **Shared Library tab:** `Library/` tracks now have their own top-level tab instead of being buried in Categories & Tracks. Each track has a **Send to...** menu where it can be assigned to any number of world zones (`Inns`, `Cities`, `Shops`, `Dungeons`, `Towns`, `Exploration`) or combat categories. Assigned tracks join that category's rotation without copying the file.
+- **Library assignments are persistent:** Destinations are saved under `libraryAssignments` in `DynamicBossMusic.json` using relative track refs.
+- **Library-aware playback:** Category playback, boss fallback resolution, and ambient `Towns`/`Cities` fallback now account for assigned Library tracks and their enabled/disabled state.
+- **Show All NPCs fixed:** Toggling **Show All NPCs** now rebuilds the cached NPC list immediately. Named NPCs are always listed; the option only adds records that have neither a name nor an EditorID.
+
 ## 1.1.1 (2026-12-13)
 - **Fixed duplicate `Data/Data` path resolution:** Replaced `std::filesystem::relative()` (which uses `weakly_canonical()` internally) with lexical, MO2-safe prefix stripping. Stored track refs that already contain `Data/Music/DynamicMusic/` (or the legacy `DynamicBoss` root) are normalized back to a relative ref before resolving, so resolution can never produce `Data/Music/DynamicMusic/Data/...`.
 - **Fixed OStim auto-pause not stopping town/world music:** The scene-pause fade-out is now processed while the scene is active instead of being skipped, so the current miniaudio track actually fades out and stops. `Stop()` no longer clears the scene-pause flag, and pending crossfades cannot start during a scene.

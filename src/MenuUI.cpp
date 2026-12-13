@@ -152,12 +152,6 @@ namespace DynamicBossMusic::UI {
                                 bool isSelected = (SelectedCategory == cat);
                                 if (ImGuiMCP::Selectable(cat.c_str(), isSelected)) SelectedCategory = cat;
                             }
-                            // Library visible in combat tab bottom
-                            if (!ambientTab) {
-                                ImGuiMCP::Separator();
-                                bool isSelected = (SelectedCategory == "Library");
-                                if (ImGuiMCP::Selectable("Library (shared)", isSelected)) SelectedCategory = "Library";
-                            }
                             ImGuiMCP::EndChild();
                         }
                         ImGuiMCP::SameLine();
@@ -188,6 +182,14 @@ namespace DynamicBossMusic::UI {
                                     Audio::AudioEngine::GetSingleton().PlayFile(fullPath, std::filesystem::path(track).filename().string(), 0.3f);
                                 }
                             }
+                            int sharedAssigned = 0;
+                            for (const auto& entry : UI::LibraryAssignments) {
+                                if (std::find(entry.second.begin(), entry.second.end(), SelectedCategory) != entry.second.end()) ++sharedAssigned;
+                            }
+                            if (sharedAssigned > 0) {
+                                ImGuiMCP::Separator();
+                                ImGuiMCP::TextDisabled("%d shared Library track(s) also rotate here (manage in Shared Library).", sharedAssigned);
+                            }
                             ImGuiMCP::EndChild();
                         }
                     };
@@ -206,7 +208,118 @@ namespace DynamicBossMusic::UI {
             }
 
             // =================================================================
-            // SEKME 3: BOSS & NPC ASSIGNMENTS (zero-copy JSON overrides)
+            // SHARED LIBRARY (one file, many zones/categories)
+            // =================================================================
+            if (ImGuiMCP::BeginTabItem("Shared Library")) {
+                ImGuiMCP::Spacing();
+                ImGuiMCP::TextWrapped("Tracks in Data/Music/DynamicMusic/Library are shared. Use 'Send to...' to add a track to one or more zones/categories. The file is not copied; it simply joins that category's rotation.");
+                ImGuiMCP::Spacing();
+                if (ImGuiMCP::Button("Rescan Music Folders")) {
+                    Audio::AudioEngine::GetSingleton().ScanDirectories();
+                }
+                ImGuiMCP::SameLine();
+                ImGuiMCP::TextDisabled("Library root: Data/Music/DynamicMusic/Library");
+                ImGuiMCP::Spacing();
+
+                auto isWorldCategory = [](const std::string& c) {
+                    return c == "Inns" || c == "Cities" || c == "Shops" ||
+                           c == "Dungeons" || c == "Towns" || c == "Exploration";
+                };
+                auto toggleAssignment = [](const std::string& trackRef, const std::string& category) {
+                    UI::ToggleLibraryAssignment(trackRef, category);
+                    Config::Save();
+                };
+
+                auto& libTracks = UI::CategoryTracks["Library"];
+                if (libTracks.empty()) {
+                    ImGuiMCP::TextDisabled("No audio files found in Library/ (.mp3, .wav, .ogg, .flac).");
+                    ImGuiMCP::TextDisabled("Put files in Data/Music/DynamicMusic/Library and click Rescan Music Folders.");
+                } else {
+                    static char libFilter[128] = "";
+                    ImGuiMCP::InputTextWithHint("##LibFilter", "Filter shared tracks...", libFilter, sizeof(libFilter));
+                    ImGuiMCP::Text("%d shared track(s)", (int)libTracks.size());
+                    if (ImGuiMCP::BeginChild("LibraryTrackList", ImVec2(0, 430), true)) {
+                        std::string lf = libFilter;
+                        std::transform(lf.begin(), lf.end(), lf.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+                        for (const auto& track : libTracks) {
+                            std::string trackLower = track;
+                            std::transform(trackLower.begin(), trackLower.end(), trackLower.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+                            if (!lf.empty() && trackLower.find(lf) == std::string::npos) continue;
+
+                            std::string key = "Library|" + track;
+                            bool enabled = (UI::DisabledTracks.count(key) == 0);
+                            if (ImGuiMCP::Checkbox(("##libchk_" + key).c_str(), &enabled)) {
+                                if (enabled) UI::DisabledTracks.erase(key);
+                                else UI::DisabledTracks.insert(key);
+                                Config::Save();
+                                if (!enabled && Audio::AudioEngine::GetSingleton().GetCurrentTrackName() == std::filesystem::path(track).filename().string()) {
+                                    Audio::AudioEngine::GetSingleton().Stop(UI::Settings.fadeDuration);
+                                }
+                            }
+                            ImGuiMCP::SameLine();
+                            ImGuiMCP::Text("%s", track.c_str());
+
+                            ImGuiMCP::SameLine(ImGuiMCP::GetWindowWidth() - 360);
+
+                            std::string playLabel = "Play##libplay_" + key;
+                            if (ImGuiMCP::SmallButton(playLabel.c_str())) {
+                                std::string fullPath = Audio::AudioEngine::GetSingleton().GetTrackFullPath("Library", track);
+                                if (fullPath.empty()) fullPath = track;
+                                Audio::AudioEngine::GetSingleton().PlayFile(fullPath, std::filesystem::path(track).filename().string(), 0.3f);
+                            }
+                            ImGuiMCP::SameLine();
+
+                            auto assigned = UI::LibraryAssignments.find(track);
+                            std::string preview = "Send to...";
+                            if (assigned != UI::LibraryAssignments.end() && !assigned->second.empty()) {
+                                preview.clear();
+                                size_t shown = 0;
+                                for (const auto& cat : assigned->second) {
+                                    if (shown >= 2) {
+                                        preview += " +" + std::to_string(assigned->second.size() - 2);
+                                        break;
+                                    }
+                                    if (shown > 0) preview += ", ";
+                                    preview += cat;
+                                    ++shown;
+                                }
+                            }
+
+                            ImGuiMCP::PushID(track.c_str());
+                            if (ImGuiMCP::BeginCombo("Send to...", preview.c_str())) {
+                                ImGuiMCP::TextDisabled("World / Ambient");
+                                for (const auto& cat : UI::Categories) {
+                                    if (!isWorldCategory(cat)) continue;
+                                    bool selected = UI::IsLibraryAssignedTo(track, cat);
+                                    std::string label = cat + (selected ? "  (assigned)" : "");
+                                    if (ImGuiMCP::Selectable(label.c_str(), selected)) toggleAssignment(track, cat);
+                                }
+                                ImGuiMCP::Separator();
+                                ImGuiMCP::TextDisabled("Combat");
+                                for (const auto& cat : UI::Categories) {
+                                    if (cat == "Library" || cat == "GeneralBoss" || isWorldCategory(cat)) continue;
+                                    bool selected = UI::IsLibraryAssignedTo(track, cat);
+                                    std::string label = cat + (selected ? "  (assigned)" : "");
+                                    if (ImGuiMCP::Selectable(label.c_str(), selected)) toggleAssignment(track, cat);
+                                }
+                                ImGuiMCP::EndCombo();
+                            }
+                            ImGuiMCP::PopID();
+                        }
+                        ImGuiMCP::EndChild();
+                    }
+                    ImGuiMCP::Spacing();
+                    ImGuiMCP::TextDisabled("Tip: open 'Send to...' again and click an assigned category to remove it.");
+                    if (ImGuiMCP::Button("Stop Preview")) {
+                        Audio::AudioEngine::GetSingleton().Stop(0.2f);
+                    }
+                }
+
+                ImGuiMCP::EndTabItem();
+            }
+
+            // =================================================================
+            // BOSS & NPC ASSIGNMENTS (zero-copy JSON overrides)
             // =================================================================
             if (ImGuiMCP::BeginTabItem("Boss & NPC Assignments")) {
                 ImGuiMCP::Spacing();
@@ -222,6 +335,9 @@ namespace DynamicBossMusic::UI {
                 }
                 ImGuiMCP::SameLine();
                 ImGuiMCP::Checkbox("Show All NPCs", &BossShowAllNPCs);
+                if (ImGuiMCP::IsItemHovered()) {
+                    ImGuiMCP::SetTooltip("Named NPCs are always listed. Enable this to also include records that have no name and no EditorID (internal/template records).");
+                }
 
                 if (ImGuiMCP::Button("Select Current Target / Nearby Boss")) {
                     RE::Actor* target = nullptr;
@@ -265,8 +381,10 @@ namespace DynamicBossMusic::UI {
                 // NPC list (filtered)
                 static std::vector<std::pair<std::string, std::string>> npcCache; // label, formKey
                 static bool npcCacheBuilt = false;
-                if (!npcCacheBuilt) {
+                static bool npcCacheShowAll = BossShowAllNPCs;
+                if (!npcCacheBuilt || npcCacheShowAll != BossShowAllNPCs) {
                     npcCacheBuilt = true;
+                    npcCacheShowAll = BossShowAllNPCs;
                     npcCache.clear();
                     if (auto* dh = RE::TESDataHandler::GetSingleton()) {
                         auto& npcs = dh->GetFormArray<RE::TESNPC>();

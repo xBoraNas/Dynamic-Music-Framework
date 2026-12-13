@@ -4,6 +4,7 @@
 #include <vector>
 #include <unordered_map>
 #include <set>
+#include <algorithm>
 
 namespace DynamicBossMusic::UI {
     struct ModSettings {
@@ -51,6 +52,31 @@ namespace DynamicBossMusic::UI {
     };
     inline std::unordered_map<std::string, std::vector<std::string>> CategoryTracks;
     inline std::set<std::string> DisabledTracks; // "category|filename"
+
+    // Shared Library: track ref -> categories it is sent to. Assigned library
+    // tracks are added to that category's rotation without copying the file.
+    inline std::unordered_map<std::string, std::vector<std::string>> LibraryAssignments;
+
+    inline bool IsLibraryAssignedTo(const std::string& trackRef, const std::string& category) {
+        auto it = LibraryAssignments.find(trackRef);
+        if (it == LibraryAssignments.end()) return false;
+        return std::find(it->second.begin(), it->second.end(), category) != it->second.end();
+    }
+
+    inline bool ToggleLibraryAssignment(const std::string& trackRef, const std::string& category) {
+        if (trackRef.empty() || category.empty() || category == "Library") return false;
+        auto& list = LibraryAssignments[trackRef];
+        auto it = std::find(list.begin(), list.end(), category);
+        bool assigned = false;
+        if (it == list.end()) {
+            list.push_back(category);
+            assigned = true;
+        } else {
+            list.erase(it);
+        }
+        if (list.empty()) LibraryAssignments.erase(trackRef);
+        return assigned;
+    }
 
     // Boss/NPC assignment UI state
     inline std::string BossSearchText;
