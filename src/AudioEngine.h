@@ -7,6 +7,7 @@
 #include <atomic>
 #include <thread>
 #include <filesystem>
+#include <cstdint>
 
 struct ma_engine;
 struct ma_sound;
@@ -32,14 +33,26 @@ namespace DynamicBossMusic::Audio {
         void ScanDirectories();
 
         // Oynatma kontrolleri
-        void PlayRandomFromCategory(std::string category, float fadeInSec = 2.0f);
-        void PlayRandomFromCategories(const std::vector<std::string>& categories, float fadeInSec = 2.0f);
-        void PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec = 2.0f, const std::string& contextName = "");
-        void PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec = 2.0f);
+        void PlayRandomFromCategory(std::string category, float fadeInSec = 2.0f, bool isAmbient = false);
+        void PlayRandomFromCategories(const std::vector<std::string>& categories, float fadeInSec = 2.0f, bool isAmbient = false);
+        void PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec = 2.0f, const std::string& contextName = "", bool isAmbient = false);
+        void PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec = 2.0f, bool isAmbient = false, const std::string& categoryContext = "", bool loop = true, std::uint64_t startFrame = 0);
         void Stop(float fadeOutSec = 2.0f);
+
+        // Ambient resume (combat interruption)
+        void SnapshotAmbientResume(const std::string& category);
+        bool TryResumeAmbient(const std::string& category, float fadeInSec = 2.0f);
+        void ClearAmbientResume();
+        void OnAmbientCategoryChanged(const std::string& newCategory);
+
+        // Assignment-save revalidation
+        std::string GetCurrentTrackRef() const;
+        bool IsTrackInEnabledCategoryPool(const std::string& trackRef, const std::string& category) const;
+        void PruneAmbientResumeForAssignments();
 
         // Oyun ici durum guncellemeleri
         void SetMasterVolume(float volume);
+        void SetMasterVolume(float volume, float combatVolume, float ambientVolume);
         void SetPaused(bool paused, float customFadeSec = -1.0f);
         void SetDialogueOpen(bool open);
         void SetScenePaused(bool paused, float customFadeSec = -1.0f);
@@ -47,6 +60,8 @@ namespace DynamicBossMusic::Audio {
         void ResetScenePause();
         bool IsPlaying() const;
         std::string GetCurrentTrackName() const;
+        std::string GetCurrentCategory() const;
+        bool IsCurrentAmbient() const;
         std::string GetTrackFullPath(const std::string& category, const std::string& trackName) const;
 
         // Relative-path helpers (refs are relative to Data/Music/DynamicMusic, forward slashes)
@@ -54,6 +69,7 @@ namespace DynamicBossMusic::Audio {
         static std::filesystem::path ResolveTrackRef(const std::string& ref);
         std::vector<std::string> GetAllTrackRefs() const;
         std::vector<std::string> GetTrackRefsForCategory(const std::string& category) const;
+        std::vector<std::string> GetEnabledTrackRefsForCategory(const std::string& category) const;
         bool HasTracksForCategory(const std::string& category) const;
         bool HasEnabledTracksForCategory(const std::string& category) const;
 
@@ -66,7 +82,8 @@ namespace DynamicBossMusic::Audio {
 
         void FadeWorkerLoop();
         void StopImmediateInternal();
-        void StartSoundLocked(const std::string& fullPath, const std::string& displayName, float fadeInSec);
+        void StartSoundLocked(const std::string& fullPath, const std::string& displayName, float fadeInSec, bool isAmbient = false, const std::string& categoryContext = "", bool loop = true, std::uint64_t startFrame = 0);
+        std::string PickTrackLocked(const std::string& bagKey, const std::vector<std::string>& candidates);
 
         ma_engine* _engine = nullptr;
         ma_sound* _activeSound = nullptr;
@@ -74,12 +91,24 @@ namespace DynamicBossMusic::Audio {
         mutable std::mutex _mutex;
         std::string _currentTrackName = "None";
         std::string _lastPlayedTrack;
+        std::string _currentCategoryContext;
+        bool _currentIsAmbient = false;
+
+        // Ambient resume snapshot (saved before combat interruption)
+        bool _hasAmbientResume = false;
+        std::string _ambientResumeRef;
+        std::string _ambientResumeCategory;
+        std::uint64_t _ambientResumeFrame = 0;
 
         // Crossfade / pending play
         bool _hasPending = false;
         std::string _pendingPath;
         std::string _pendingName;
         float _pendingFadeIn = 2.0f;
+        bool _pendingIsAmbient = false;
+        std::string _pendingCategory;
+        bool _pendingLoop = true;
+        std::uint64_t _pendingStartFrame = 0;
 
         // Focus handling
         void* _gameWindow = nullptr;
@@ -99,6 +128,9 @@ namespace DynamicBossMusic::Audio {
 
         // Kategorilere göre tam dosya yolları
         std::unordered_map<std::string, std::vector<std::string>> _categoryFilePaths;
+
+        // No-immediate-repeat shuffle bags keyed by pool/category.
+        std::unordered_map<std::string, std::vector<std::string>> _shuffleBags;
 
         // Fade ve arka plan kontrolü
         std::atomic<bool> _running{ false };

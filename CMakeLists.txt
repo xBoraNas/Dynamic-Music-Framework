@@ -7,7 +7,7 @@ endif()
 
 project(
     DynamicMusicFramework
-    VERSION 1.2.0
+    VERSION 1.2.5
     LANGUAGES CXX
 )
 

@@ -3,15 +3,17 @@
 SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom music during boss fights and ambient zones, with a real-time in-game menu powered by SKSE Menu Framework.
 
 ## Features
-- **Boss Combat Music:** Per-boss or per-category custom tracks, configurable HP-threshold Phase 2 transitions, and smooth crossfades.
-- **Ambient / Zone Music:** Optional background music for **Inns**, **Cities** (automatically distinguishes city walls from exterior outskirts), **Shops**, **Dungeons**, **Towns**, and wilderness **Exploration**.
-- **Expanded Combat Categories:** Dedicated folders for `Bosses`, `LegendaryDragons`, `Undead`, `Daedra`, `Dwarven`, `Falmer`, `Ghosts`, `Spriggans`, `Creatures`, `Animals`, `GiantsTrolls`, `CivilWar`, and `NPCs`, all with a smart fallback chain.
-- **Independent Fade Controls:** Separate fade duration sliders for general transitions and **Combat ↔ Ambient** switches.
+- **Boss Combat Music:** Per-boss or per-category custom tracks, configurable HP-threshold Phase 2 transitions, smooth crossfades, and optional per-category `Combat/<Category>/Boss/` pools that fall back to `Combat/<Category>/`.
+- **Ambient / Zone Music:** Optional background music for **Inns**, **Cities** (automatically distinguishes city walls from exterior outskirts), **Shops**, **Dungeons**, **Towns**, and wilderness **Exploration**. Multi-track ambient playlists play each track to its full length and advance using a no-immediate-repeat shuffle bag (single tracks loop normally).
+- **Combat Cursor Resume:** Ambient playback position is snapshotted when combat/boss music starts, then the same track and position resume with a fade when combat ends, instead of starting a new random track.
+- **Expanded Combat Categories:** Dedicated folders for `Bosses`, `LegendaryDragons`, `Undead`, `Vampires`, `Daedra`, `Dwarven`, `Falmer`, `Ghosts`, `Spriggans`, `Creatures`, `Animals`, `Giants`, `Trolls`, `Werewolves` (including player werewolf/werebear form), `CivilWar`, `CivilWarFinale` (Ulfric, Galmar, General Tullius, Legate Rikke), and `NPCs`, all with a smart fallback chain. Giants/Trolls are split by race, and Civil War soldiers are detected via `CWImperialFaction`/`CWSonsFaction` triggers.
+- **Independent Volume & Fade Controls:** Master Volume plus separate **Combat Music Volume** and **Ambient Music Volume** sliders, and separate fade duration sliders for general transitions and **Combat ↔ Ambient** switches.
 - **Multi-Boss & Follower Support:** Tracks concurrent bosses and triggers music even when a follower initiates combat.
-- **Smart Mod Compatibility:** Automatically pauses for map music mods (`MapMenu`), dialogue, and high-priority scene/bard audio while preventing vanilla or music overhaul tracks from overlapping.
+- **Smart Mod Compatibility:** Automatically pauses for map music mods (`MapMenu`), dialogue, and high-priority scene/bard audio while preventing vanilla or music overhaul tracks from overlapping. Vanilla combat/boss/battle/dragon music is re-suppressed whenever DMF combat music is active, including after closing menus or the main menu/loading screens.
 - **Optional OStim Integration (Soft):** If `OStim.esp` is installed, custom music can automatically fade out/pause during OStim scenes and resume afterward (no hard dependency; toggle shown only when OStim is detected).
-- **Shared Library:** Put a track once in `Library/` and send it to any number of zones/categories (Inns, Cities, Dragons, etc.) from the new **Shared Library** tab — no file duplication.
-- **Live In-Game UI:** Per-track enable/disable checkboxes, audio preview player, shuffle toggle, and 1-click crosshair target boss overrides.
+- **Shared Library:** Put a track once in `Library/` and send it to any number of zones/categories (Inns, Cities, Dragons, etc.) from the **Shared Library** tab — no file duplication. Per-track **All Combat**, **All Ambient**, and **All Bosses** buttons bulk-assign to whole category sets (skipping existing assignments), while **Assign To...** opens a checklist popup with **Select All Combat**, **Select All Ambient**, **Select All**, **Clear**, and **Apply**. All changes save immediately and refresh the active pool counts.
+- **Full Load-Order NPC Browser:** The **Boss & NPC Assignments** tab scans every named `TESNPC` record from the load order, excludes empty/internal Test/Dummy/FX/Template records, groups variants by the same name + race (for example `Alduin (6 variants)`), and lets you assign Phase 1/Phase 2 tracks to all variants in one click. It uses a virtualized list (`ImGuiListClipper`), search by name/EditorID/FormID (optional `0x`, leading zeros and case are normalized), relevance sorting (exact name > prefix > substring > alphabetical), `Unique NPCs Only`, `Assigned Only`, and `Plugin` filters, plus **Assign Track to All Matching (N)** batch assignment.
+- **Live In-Game UI:** Two-column layout with wrapped auto-sized tooltips, per-track enable/disable checkboxes, audio preview player, shuffle toggle, and 1-click crosshair target boss overrides.
 - **Alt-Tab & Menu Handling:** Automatically pauses when unfocused or inside pause menus, with volume ducking during dialogue.
 - **Zero Dependencies & Native Streaming:** Powered by `miniaudio` (`.mp3`, `.wav`, `.ogg`, `.flac`) in a single standalone DLL with no extra runtime dependencies.
 - **Robust scanning:** Case-insensitive extension matching and Unicode-safe path handling for track names/paths.
@@ -26,6 +28,7 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 1. Install via **Mod Organizer 2** or **Vortex** (or extract the archive contents directly into your `Skyrim Special Edition\Data\` folder).
 2. Place your audio files (`.mp3`, `.wav`, `.ogg`, `.flac`) into `Data/Music/DynamicMusic/`:
    - Combat: `Combat/<Category>/` (for example `Combat/General/`, `Combat/Dragons/`, `Combat/Phase2/`)
+   - Optional per-category boss pool: `Combat/<Category>/Boss/` (used before `Combat/<Category>/` and falls back to it)
    - Ambient: `World/<Category>/` or the legacy `Ambient/<Category>/`
    - Shared library: `Library/` (assign tracks to zones/categories from the **Shared Library** tab; no file duplication)
    - Unique bosses: `UniqueBosses/<BossName>/` (Phase 1) and `UniqueBosses/<BossName>/Phase2/`
@@ -34,16 +37,16 @@ SKSE plugin for Skyrim Special Edition / Anniversary Edition that plays custom m
 > The plugin scans folders under `Data/Music/DynamicMusic` relative to the Skyrim install (MO2 VFS-safe, no canonical paths). Supported extensions are case-insensitive (`.mp3/.MP3/.wav/.WAV/.ogg/.OGG/.flac/.FLAC`). Default folders are only created when the music root itself is missing, so MO2 users do not get an empty `Overwrite` folder on every launch.
 
 **Categories:**
-- **Combat:** `General` (`GeneralBoss` alias), `Phase2`, `Bosses`, `Dragons`, `LegendaryDragons`, `Undead`, `Vampires`, `Daedra`, `Dwarven`, `Falmer`, `Ghosts`, `Spriggans`, `Creatures`, `Animals`, `GiantsTrolls`, `CivilWar`, `NPCs`
+- **Combat:** `General` (`GeneralBoss` alias), `Phase2`, `Bosses`, `Dragons`, `LegendaryDragons`, `Undead`, `Vampires`, `Daedra`, `Dwarven`, `Falmer`, `Ghosts`, `Spriggans`, `Creatures`, `Animals`, `Giants`, `Trolls`, `Werewolves`, `CivilWar`, `CivilWarFinale`, `NPCs` — each also supports an optional `Boss/` subfolder
 - **Ambient:** `Inns`, `Cities`, `Shops`, `Dungeons`, `Towns`, `Exploration`
 - **Advanced:** `Library`, `UniqueBosses/<BossName>`
 
 ## Usage
 - Open the **SKSE Menu Framework** overlay → **Dynamic Music Framework** → **Settings & Audio**.
-- Adjust master volume, fade durations, and Combat/Ambient toggles.
-- Use the **Boss & NPC Assignments** tab to search for NPCs/bosses, assign categories or specific tracks, or assign the current crosshair target.
-- Use the **Categories & Tracks** tab (Combat / Ambient) to preview and enable/disable individual tracks.
-- Use the **Shared Library** tab to preview `Library/` tracks and click **Send to...** to add a track to any number of zones/categories. Click an assigned category again to remove it. Shared tracks are rotated together with that category's own files.
+- Adjust **Master Volume**, **Combat Music Volume**, and **Ambient Music Volume**, fade durations, and Combat/Ambient toggles. Effective volume is `Master × category volume`.
+- Use the **Boss & NPC Assignments** tab to search the full load-order TESNPC browser by name, EditorID, or FormID, filter by Unique/Assigned/Plugin, assign Phase 1 / Phase 2 tracks to grouped variants, use **Assign Track to All Matching (N)** to batch-assign every currently matching group, or assign the current crosshair target.
+- Use the **Categories & Tracks** tab (separate Combat and Ambient tabs) to preview and enable/disable individual tracks.
+- Use the **Shared Library** tab to preview `Library/` tracks, show each track's active pool count, and assign with **Send to...** (single-category toggles), **All Combat / All Ambient / All Bosses** (one-click bulk assignment that skips existing entries), or **Assign To...** (checkbox popup for a custom selection with **Select All Combat / Select All Ambient / Select All / Clear / Apply**). Assignments persist immediately and shared tracks are rotated together with that category's own files.
 - Boss/NPC assignments and track refs are stored in `Data/SKSE/Plugins/DynamicMusicFramework/boss_overrides.json`; settings stay in `Data/SKSE/Plugins/DynamicBossMusic.json`.
 
 ## Build

@@ -32,6 +32,7 @@ namespace DynamicBossMusic::Ambient {
         _lastLocationFormID = 0;
         _lastCellFormID = 0;
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
+        Audio::AudioEngine::GetSingleton().ClearAmbientResume();
     }
 
     void AmbientDetector::ResetState() {
@@ -39,6 +40,67 @@ namespace DynamicBossMusic::Ambient {
         _lastLocationFormID = 0;
         _currentCategory = "None";
         _ambientPlaying = false;
+    }
+
+    void AmbientDetector::RevalidateActivePlayback() {
+        if (!UI::Settings.enabled || !UI::Settings.enableAmbient) return;
+        if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) return;
+
+        auto& engine = Audio::AudioEngine::GetSingleton();
+        if (!engine.IsPlaying() || !engine.IsCurrentAmbient()) return;
+
+        const std::string currentRef = engine.GetCurrentTrackRef();
+        const std::string category = engine.GetCurrentCategory();
+        if (currentRef.empty()) return;
+        if (!category.empty() && engine.IsTrackInEnabledCategoryPool(currentRef, category)) return;
+
+        const float fade = UI::Settings.combatAmbientFadeDuration;
+        std::string replacementCategory = category;
+        std::vector<std::string> validRefs;
+        if (!category.empty()) {
+            validRefs = engine.GetEnabledTrackRefsForCategory(category);
+        }
+
+        // Parent/legacy fallback when the active ambient pool became empty.
+        if (validRefs.empty()) {
+            std::string parent;
+            const auto bossPos = category.find("::Boss");
+            if (bossPos != std::string::npos) {
+                parent = category.substr(0, bossPos);
+            } else if (ToLower(category) == "towns") {
+                parent = "Cities";
+            }
+            if (!parent.empty()) {
+                validRefs = engine.GetEnabledTrackRefsForCategory(parent);
+                if (!validRefs.empty()) replacementCategory = parent;
+            }
+        }
+
+        if (validRefs.empty()) {
+            SKSE::log::info("[DMF Assignments] active ambient track '{}' no longer assigned in '{}' and pool is empty -> stop",
+                currentRef, category.empty() ? "<none>" : category);
+            engine.Stop(fade);
+            _currentCategory = "None";
+            _ambientPlaying = false;
+            _lastLocationFormID = 0;
+            _lastCellFormID = 0;
+            return;
+        }
+
+        if (engine.IsScenePaused()) {
+            engine.Stop(fade);
+            _currentCategory = "None";
+            _ambientPlaying = false;
+            _lastLocationFormID = 0;
+            _lastCellFormID = 0;
+            return;
+        }
+
+        SKSE::log::info("[DMF Assignments] active ambient track '{}' no longer assigned in '{}' -> play replacement from '{}' ({} track(s))",
+            currentRef, category.empty() ? "<none>" : category, replacementCategory, validRefs.size());
+        _currentCategory = replacementCategory;
+        _ambientPlaying = true;
+        engine.PlayRandomFromCategory(replacementCategory, fade, true);
     }
 
     void AmbientDetector::HandleExternalMusicCompatibility() {
@@ -68,10 +130,10 @@ namespace DynamicBossMusic::Ambient {
                 if (mt->typeStatus != RE::BSIMusicType::MUSIC_STATUS::kPlaying) continue;
 
                 const char* edid = mt->GetFormEditorID();
-                std::string id = edid ? edid : "";
+                std::string id = ToLower(edid ? edid : "");
 
                 // Skip combat/boss music types entirely
-                if (id.find("Combat") != std::string::npos || id.find("Boss") != std::string::npos) {
+                if (id.find("combat") != std::string::npos || id.find("boss") != std::string::npos) {
                     if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) {
                         mt->DoFinish(true);
                     }
@@ -79,10 +141,10 @@ namespace DynamicBossMusic::Ambient {
                 }
 
                 bool isHighPriority = (mt->priority <= 20) ||
-                    (id.find("Bard") != std::string::npos) ||
-                    (id.find("OStim") != std::string::npos) ||
-                    (id.find("Quest") != std::string::npos) ||
-                    (id.find("LevelUp") != std::string::npos);
+                    (id.find("bard") != std::string::npos) ||
+                    (id.find("ostim") != std::string::npos) ||
+                    (id.find("quest") != std::string::npos) ||
+                    (id.find("levelup") != std::string::npos);
 
                 if (isHighPriority) {
                     highPriorityExternal = true;
@@ -105,10 +167,89 @@ namespace DynamicBossMusic::Ambient {
     }
 
     void AmbientDetector::OnBossStart() {
+        // Snapshot ambient track/cursor before combat/boss music takes over.
+        // Snapshot whatever ambient context the engine is actually playing so a
+        // pending category change cannot lose the cursor.
+        auto& engine = Audio::AudioEngine::GetSingleton();
+        if (engine.IsCurrentAmbient()) {
+            engine.SnapshotAmbientResume("");
+        } else if (_ambientPlaying && !_currentCategory.empty() && _currentCategory != "None") {
+            engine.SnapshotAmbientResume(_currentCategory);
+        }
         _lastCellFormID = 0;
         _lastLocationFormID = 0;
         _currentCategory = "None";
         _ambientPlaying = false;
+    }
+
+    void AmbientDetector::OnCombatEndTryResume() {
+        // Called after boss/combat music ends. Resume interrupted ambient if still in same category.
+        if (!UI::Settings.enabled || !UI::Settings.enableAmbient) {
+            Audio::AudioEngine::GetSingleton().ClearAmbientResume();
+            return;
+        }
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) { Audio::AudioEngine::GetSingleton().ClearAmbientResume(); return; }
+
+        // If the player is still in combat, keep the resume snapshot and let
+        // the normal ambient tick resume once combat fully ends.
+        if (player->IsInCombat()) {
+            _lastCellFormID = 0;
+            _lastLocationFormID = 0;
+            return;
+        }
+        if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
+            return;
+        }
+
+        if (auto* ui = RE::UI::GetSingleton()) {
+            if (ui->IsMenuOpen("Loading Menu") || ui->IsMenuOpen("Main Menu")) {
+                // Don't clear resume; next check can try again.
+                return;
+            }
+        }
+
+        std::string category = ResolveCategory();
+        if (category.empty()) {
+            Audio::AudioEngine::GetSingleton().ClearAmbientResume();
+            ResetState();
+            return;
+        }
+
+        auto hasEnabledTracks = [](const std::string& cat) {
+            return Audio::AudioEngine::GetSingleton().HasEnabledTracksForCategory(cat);
+        };
+        if (category == "Towns" && !hasEnabledTracks(category) && hasEnabledTracks("Cities")) {
+            category = "Cities";
+        }
+        if (!hasEnabledTracks(category)) {
+            Audio::AudioEngine::GetSingleton().ClearAmbientResume();
+            ResetState();
+            return;
+        }
+
+        if (Audio::AudioEngine::GetSingleton().TryResumeAmbient(category, UI::Settings.combatAmbientFadeDuration)) {
+            _currentCategory = category;
+            _ambientPlaying = true;
+            if (auto* cell = player->GetParentCell()) {
+                auto* loc = player->GetCurrentLocation();
+                _lastLocationFormID = loc ? loc->GetFormID() : cell->GetFormID();
+                _lastCellFormID = cell->GetFormID();
+            }
+            return;
+        }
+
+        // No valid resume (different zone/category or missing file) -> start fresh.
+        Audio::AudioEngine::GetSingleton().ClearAmbientResume();
+        _currentCategory = category;
+        _ambientPlaying = true;
+        Audio::AudioEngine::GetSingleton().PlayRandomFromCategory(category, UI::Settings.combatAmbientFadeDuration, true);
+        if (auto* cell = player->GetParentCell()) {
+            auto* loc = player->GetCurrentLocation();
+            _lastLocationFormID = loc ? loc->GetFormID() : cell->GetFormID();
+            _lastCellFormID = cell->GetFormID();
+        }
     }
 
     bool AmbientDetector::IsPlayerInOStimScene() const {
@@ -334,6 +475,13 @@ namespace DynamicBossMusic::Ambient {
         }
 
         if (player->IsInCombat()) {
+            // Snapshot ambient once before combat interruption (boss or regular
+            // combat). Do not overwrite the saved cursor during the fade-out.
+            auto& engine = Audio::AudioEngine::GetSingleton();
+            if (_ambientPlaying) {
+                engine.SnapshotAmbientResume("");
+            }
+
             if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) {
                 _ambientPlaying = false;
                 _currentCategory = "None";
@@ -341,12 +489,13 @@ namespace DynamicBossMusic::Ambient {
                 return;
             }
             if (_ambientPlaying) {
-                StopCurrent();
+                // Stop ambient playback but keep resume snapshot.
+                Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
+                _ambientPlaying = false;
+                _currentCategory = "None";
             }
             _lastLocationFormID = 0;
             _lastCellFormID = 0;
-            _ambientPlaying = false;
-            _currentCategory = "None";
             return;
         }
 
@@ -363,6 +512,7 @@ namespace DynamicBossMusic::Ambient {
 
         std::string category = ResolveCategory();
         if (category.empty()) {
+            Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged("");
             Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
             _currentCategory = "None";
             _ambientPlaying = false;
@@ -380,6 +530,7 @@ namespace DynamicBossMusic::Ambient {
         }
 
         if (!hasEnabledTracks(category)) {
+            Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged("");
             if (Audio::AudioEngine::GetSingleton().IsPlaying()) {
                 Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
             }
@@ -388,13 +539,30 @@ namespace DynamicBossMusic::Ambient {
             return;
         }
 
-        if (category == _currentCategory && _ambientPlaying && Audio::AudioEngine::GetSingleton().IsPlaying()) {
+        // Bugfix: do not retrigger/restart when the same ambient category is
+        // already playing (including on cell changes within the same zone).
+        if (category == _currentCategory && Audio::AudioEngine::GetSingleton().IsPlaying() &&
+            Audio::AudioEngine::GetSingleton().IsCurrentAmbient()) {
+            _ambientPlaying = true;
             return;
+        }
+
+        // If we have a saved ambient resume for this same category (e.g. after regular combat),
+        // resume instead of starting a new random track.
+        if (Audio::AudioEngine::GetSingleton().TryResumeAmbient(category, UI::Settings.combatAmbientFadeDuration)) {
+            _currentCategory = category;
+            _ambientPlaying = true;
+            return;
+        }
+
+        // Category changed (e.g. city -> dungeon): clear any stale resume for old category.
+        if (category != _currentCategory) {
+            Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged(category);
         }
 
         _currentCategory = category;
         _ambientPlaying = true;
-        Audio::AudioEngine::GetSingleton().PlayRandomFromCategory(category, UI::Settings.combatAmbientFadeDuration);
+        Audio::AudioEngine::GetSingleton().PlayRandomFromCategory(category, UI::Settings.combatAmbientFadeDuration, true);
 
         HandleExternalMusicCompatibility();
     }

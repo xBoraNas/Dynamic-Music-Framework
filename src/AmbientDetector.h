@@ -22,6 +22,8 @@ namespace DynamicBossMusic::Ambient {
         void NotifySettingChanged();
         void CheckNow();
         void OnBossStart();
+        void OnCombatEndTryResume();
+        void RevalidateActivePlayback();
         void HandleExternalMusicCompatibility();
 
         void SetOStimInstalled(bool installed) { _ostimInstalled = installed; }

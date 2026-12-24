@@ -46,6 +46,8 @@ namespace {
                 }
                 DynamicBossMusic::Combat::MusicDetector::GetSingleton()->RegisterEvents();
                 DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->Register();
+                // Full TESNPC load-order scan/group cache (kDataLoaded).
+                DynamicBossMusic::UI::BuildNpcBrowserCache();
                 DynamicBossMusic::UI::RegisterMenu();
                 SKSE::log::info("DynamicBossMusic loaded and ready.");
                 break;
@@ -69,7 +71,7 @@ namespace {
 
 
 SKSEPluginInfo(
-    .Version = SKSE::PluginDeclaration::VersionNumber{ 1, 2, 0, 0 },
+    .Version = SKSE::PluginDeclaration::VersionNumber{ 1, 2, 5, 0 },
     .Name = "DynamicMusicFramework",
     .Author = "Sonbora",
     .RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary

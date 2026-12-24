@@ -4,4 +4,4 @@ vcpkg_installed/
 *.lib
 *.exp
 *.pdb
-
+Images/

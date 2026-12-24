@@ -11,6 +11,8 @@ namespace DynamicBossMusic::UI {
         bool enabled = true;
         bool enableCombatMusic = true;
         float masterVolume = 0.80f;
+        float combatVolume = 1.00f;
+        float ambientVolume = 1.00f;
         float fadeDuration = 2.0f;
         float combatAmbientFadeDuration = 1.5f;
         bool muteVanillaCombat = true;
@@ -47,7 +49,7 @@ namespace DynamicBossMusic::UI {
     inline std::vector<std::string> Categories = {
         "General", "Phase2", "Bosses",
         "Dragons", "LegendaryDragons", "Undead", "Vampires", "Daedra", "Dwarven", "Falmer", "Ghosts", "Spriggans",
-        "Creatures", "Animals", "GiantsTrolls", "CivilWar", "NPCs",
+        "Creatures", "Animals", "Giants", "Trolls", "Werewolves", "CivilWar", "CivilWarFinale", "NPCs",
         "Towns", "Inns", "Exploration", "Cities", "Shops", "Dungeons", "Library"
     };
     inline std::unordered_map<std::string, std::vector<std::string>> CategoryTracks;
@@ -79,12 +81,36 @@ namespace DynamicBossMusic::UI {
     }
 
     // Boss/NPC assignment UI state
+    struct NpcBrowserEntry {
+        std::string displayName;      // "Alduin (6 variants)" or name
+        std::string name;             // base (non-variant-suffixed) name, used for search relevance
+        std::string primaryFormKey;
+        std::string primaryEditorId;
+        std::vector<std::string> formKeys;
+        std::vector<std::pair<std::string, std::string>> variants; // formKey, editorId
+        bool isUnique = false;        // grouped TESNPC record had IsUnique() flag set
+
+        // Precomputed search helpers (built once at kDataLoaded).
+        std::string nameLower;
+        std::string displayNameLower;
+        std::string searchBlobLower;  // lower-case names/editorIDs/formKeys/plugins
+        std::string primaryPlugin;
+        std::vector<std::string> normalizedFormIds; // lower-case hex, 0x/leading zeros stripped
+        std::vector<std::string> variantPlugins;
+    };
+
     inline std::string BossSearchText;
-    inline bool BossShowAllNPCs = false;
+    inline bool NpcUniqueOnly = false;
+    inline bool NpcAssignedOnly = false;
+    inline std::string NpcPluginFilter = "All plugins";
     inline std::string SelectedBossFormKey;
     inline std::string SelectedBossName;
     inline std::string SelectedBossEditorId;
+    inline std::vector<std::string> SelectedBossGroupFormKeys; // all form keys in selected grouped entry
+    inline std::vector<NpcBrowserEntry> NpcBrowserCache;
+    inline bool NpcBrowserCacheBuilt = false;
 
+    void BuildNpcBrowserCache();
     void RegisterMenu();
     void __stdcall RenderMainMenu();
 }

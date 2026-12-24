@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cctype>
 #include <string_view>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -53,6 +54,19 @@ namespace DynamicBossMusic::Audio {
     static std::string NormalizeSlashes(std::string s) {
         std::replace(s.begin(), s.end(), '\\', '/');
         return s;
+    }
+
+    // Category folders are scanned from disk with mixed casing; resolve lookups
+    // case-insensitively against the scanned category keys.
+    static std::string FindCategoryKey(const std::unordered_map<std::string, std::vector<std::string>>& map, const std::string& category) {
+        if (category.empty()) return {};
+        auto it = map.find(category);
+        if (it != map.end()) return it->first;
+        const std::string lower = ToLowerAscii(category);
+        for (const auto& kv : map) {
+            if (ToLowerAscii(kv.first) == lower) return kv.first;
+        }
+        return {};
     }
 
     std::string AudioEngine::NormalizeTrackRef(std::string ref) {
@@ -207,6 +221,14 @@ namespace DynamicBossMusic::Audio {
             }
         };
 
+        auto canonicalCategory = [&](const std::string& raw) {
+            std::string lower = ToLowerAscii(raw);
+            for (const auto& c : newCategories) {
+                if (ToLowerAscii(c) == lower) return c;
+            }
+            return raw;
+        };
+
         auto addRef = [&](const std::string& category, const fs::path& filePath) {
             std::string ref = MakeTrackRef(filePath);
             if (ref.empty()) return;
@@ -272,8 +294,12 @@ namespace DynamicBossMusic::Audio {
                 fs::create_directories(kMusicBasePath / L"Combat" / L"Spriggans", ec);
                 fs::create_directories(kMusicBasePath / L"Combat" / L"Creatures", ec);
                 fs::create_directories(kMusicBasePath / L"Combat" / L"Animals", ec);
+                fs::create_directories(kMusicBasePath / L"Combat" / L"Giants", ec);
+                fs::create_directories(kMusicBasePath / L"Combat" / L"Trolls", ec);
+                fs::create_directories(kMusicBasePath / L"Combat" / L"Werewolves", ec);
                 fs::create_directories(kMusicBasePath / L"Combat" / L"GiantsTrolls", ec);
                 fs::create_directories(kMusicBasePath / L"Combat" / L"CivilWar", ec);
+                fs::create_directories(kMusicBasePath / L"Combat" / L"CivilWarFinale", ec);
                 fs::create_directories(kMusicBasePath / L"Combat" / L"NPCs", ec);
                 fs::create_directories(kMusicBasePath / L"UniqueBosses", ec);
                 fs::create_directories(kMusicBasePath / L"World" / L"Towns", ec);
@@ -293,7 +319,10 @@ namespace DynamicBossMusic::Audio {
 
         // Known default categories (UI)
         for (const auto& c : std::vector<std::string>{
-            "General","Phase2","Bosses","Dragons","LegendaryDragons","Undead","Vampires","Daedra","Dwarven","Falmer","Ghosts","Spriggans","Creatures","Animals","GiantsTrolls","CivilWar","NPCs",
+            "General","Phase2","Bosses","Dragons","LegendaryDragons","Undead","Vampires","Daedra","Dwarven","Falmer","Ghosts","Spriggans","Creatures","Animals",
+            "Giants","Trolls","Werewolves","CivilWar","CivilWarFinale","NPCs",
+            // Legacy compat
+            "GiantsTrolls",
             "Inns","Cities","Shops","Dungeons","Towns","Exploration","Library"
         }) ensureCategory(c);
 
@@ -318,14 +347,42 @@ namespace DynamicBossMusic::Audio {
                     const auto& sub = *it2;
                     std::error_code ec3;
                     if (!sub.is_directory(ec3) || ec3) continue;
-                    std::string cat = PathToUtf8(sub.path().filename());
+                    std::string cat = canonicalCategory(PathToUtf8(sub.path().filename()));
                     scanFilesFlat(sub.path(), cat);
+
+                    // Per-category Boss subfolder: Combat/<Cat>/Boss/
+                    std::error_code bossEc;
+                    fs::path bossDir = sub.path() / L"Boss";
+                    if (fs::exists(bossDir, bossEc) && fs::is_directory(bossDir, bossEc)) {
+                        scanFilesFlat(bossDir, cat + "::Boss");
+                    } else {
+                        // case-insensitive search for "Boss"
+                        std::error_code it3ec;
+                        fs::directory_iterator it3(sub.path(), fs::directory_options::skip_permission_denied, it3ec);
+                        for (; !it3ec && it3 != fs::directory_iterator(); it3.increment(it3ec)) {
+                            const auto& sub2 = *it3;
+                            std::error_code ec4;
+                            if (!sub2.is_directory(ec4) || ec4) continue;
+                            std::string subn = ToLowerAscii(PathToUtf8(sub2.path().filename()));
+                            if (subn == "boss") {
+                                scanFilesFlat(sub2.path(), cat + "::Boss");
+                                break;
+                            }
+                        }
+                    }
+
                     // Backward compat: also expose "GeneralBoss" name mapping
                     if (ToLowerAscii(cat) == "general") {
-                        auto& v = newPaths["General"];
-                        newPaths["GeneralBoss"] = v;
-                        newTracks["GeneralBoss"] = v;
+                        if (newPaths.find("GeneralBoss") == newPaths.end()) {
+                            auto& v = newPaths["General"];
+                            newPaths["GeneralBoss"] = v;
+                            newTracks["GeneralBoss"] = v;
+                        }
                         ensureCategory("GeneralBoss");
+                    }
+                    // Backward compat: GiantsTrolls folder also feeds Giants/Trolls when split folders missing.
+                    if (ToLowerAscii(cat) == "giantstrolls") {
+                        // keep as-is; resolution will fallback.
                     }
                 }
                 continue;
@@ -371,14 +428,14 @@ namespace DynamicBossMusic::Audio {
                     const auto& sub = *it2;
                     std::error_code ec3;
                     if (!sub.is_directory(ec3) || ec3) continue;
-                    std::string cat = PathToUtf8(sub.path().filename());
+                    std::string cat = canonicalCategory(PathToUtf8(sub.path().filename()));
                     scanFilesFlat(sub.path(), cat);
                 }
                 continue;
             }
 
             // Legacy top-level category folder (e.g. Inns, Dragons, etc.)
-            scanFilesFlat(entry.path(), name);
+            scanFilesFlat(entry.path(), canonicalCategory(name));
         }
 
         // Ensure maps exist for known categories
@@ -401,11 +458,59 @@ namespace DynamicBossMusic::Audio {
         return UI::DisabledTracks.count(keyName) > 0;
     }
 
-    void AudioEngine::PlayRandomFromCategory(std::string category, float fadeInSec) {
-        PlayRandomFromCategories({category}, fadeInSec);
+    static float EffectiveVolumeFor(bool isAmbient) {
+        float master = UI::Settings.masterVolume;
+        float mult = isAmbient ? UI::Settings.ambientVolume : UI::Settings.combatVolume;
+        return std::clamp(master * mult, 0.0f, 1.0f);
     }
 
-    void AudioEngine::PlayRandomFromCategories(const std::vector<std::string>& categories, float fadeInSec) {
+    static bool IsAmbientCategoryName(const std::string& cat) {
+        return cat == "Inns" || cat == "Cities" || cat == "Shops" || cat == "Dungeons" || cat == "Towns" || cat == "Exploration";
+    }
+
+    // Caller must hold _mutex. Draws from a per-pool shuffle bag so tracks play
+    // in random order without repeats or immediately repeating the last track.
+    std::string AudioEngine::PickTrackLocked(const std::string& bagKey, const std::vector<std::string>& candidates) {
+        if (candidates.empty()) return {};
+        if (candidates.size() == 1 || !UI::Settings.randomizeTracks) {
+            _shuffleBags.erase(bagKey);
+            return candidates.front();
+        }
+
+        auto& bag = _shuffleBags[bagKey];
+        // Discard refs that are no longer enabled/available in this pool.
+        bag.erase(std::remove_if(bag.begin(), bag.end(), [&](const std::string& ref) {
+            return std::find(candidates.begin(), candidates.end(), ref) == candidates.end();
+        }), bag.end());
+
+        // Never allow the most recently played track to be drawn next while
+        // another candidate exists (covers pool changes mid-cycle too).
+        auto dropLastPlayed = [&]() {
+            if (bag.size() > 1 && !_lastPlayedTrack.empty()) {
+                auto it = std::remove(bag.begin(), bag.end(), _lastPlayedTrack);
+                if (it != bag.end()) bag.erase(it, bag.end());
+            }
+        };
+
+        dropLastPlayed();
+        if (bag.empty()) {
+            bag = candidates;
+            dropLastPlayed();
+            if (bag.empty()) bag = candidates;
+            static std::mt19937 rng(std::random_device{}());
+            std::shuffle(bag.begin(), bag.end(), rng);
+        }
+
+        std::string chosen = bag.back();
+        bag.pop_back();
+        return chosen;
+    }
+
+    void AudioEngine::PlayRandomFromCategory(std::string category, float fadeInSec, bool isAmbient) {
+        PlayRandomFromCategories({category}, fadeInSec, isAmbient);
+    }
+
+    void AudioEngine::PlayRandomFromCategories(const std::vector<std::string>& categories, float fadeInSec, bool isAmbient) {
         if (_scenePaused.load()) return;
 
         std::string chosenPath;
@@ -416,32 +521,34 @@ namespace DynamicBossMusic::Audio {
             std::lock_guard<std::mutex> lock(_mutex);
             std::vector<std::string> enabled;
 
-            auto appendCategoryRefs = [&](const std::string& cat, std::vector<std::string>& out) {
-                auto it = _categoryFilePaths.find(cat);
-                if (it != _categoryFilePaths.end()) {
+            auto appendCategoryRefs = [&](const std::string& cat, std::vector<std::string>& out) -> std::string {
+                std::string catKey = FindCategoryKey(_categoryFilePaths, cat);
+                if (!catKey.empty()) {
+                    auto it = _categoryFilePaths.find(catKey);
                     for (const auto& p : it->second) {
-                        if (!IsTrackDisabled(cat, p)) out.push_back(p);
+                        if (!IsTrackDisabled(catKey, p)) out.push_back(p);
                     }
                 }
-                if (cat == "Library") return;
+                if (ToLowerAscii(cat) == "library") return catKey;
 
                 // Shared library tracks assigned to this category join its rotation.
                 auto libIt = _categoryFilePaths.find("Library");
-                if (libIt == _categoryFilePaths.end()) return;
+                if (libIt == _categoryFilePaths.end()) return catKey;
                 for (const auto& p : libIt->second) {
-                    if (!UI::IsLibraryAssignedTo(p, cat)) continue;
+                    if (!UI::IsLibraryAssignedTo(p, catKey)) continue;
                     if (IsTrackDisabled("Library", p)) continue;
-                    if (IsTrackDisabled(cat, p)) continue;
+                    if (!catKey.empty() && IsTrackDisabled(catKey, p)) continue;
                     if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
                 }
+                return catKey;
             };
 
             for (const auto& cat : categories) {
                 std::vector<std::string> catEnabled;
-                appendCategoryRefs(cat, catEnabled);
+                std::string catKey = appendCategoryRefs(cat, catEnabled);
                 if (!catEnabled.empty()) {
                     enabled = std::move(catEnabled);
-                    usedCategory = cat;
+                    usedCategory = catKey.empty() ? cat : catKey;
                     break;
                 }
             }
@@ -450,10 +557,10 @@ namespace DynamicBossMusic::Audio {
             if (enabled.empty()) {
                 for (const auto& fb : {std::string("General"), std::string("GeneralBoss")}) {
                     std::vector<std::string> fallbackEnabled;
-                    appendCategoryRefs(fb, fallbackEnabled);
+                    std::string fbKey = appendCategoryRefs(fb, fallbackEnabled);
                     if (!fallbackEnabled.empty()) {
                         enabled = std::move(fallbackEnabled);
-                        usedCategory = fb;
+                        usedCategory = fbKey.empty() ? fb : fbKey;
                         break;
                     }
                 }
@@ -461,15 +568,8 @@ namespace DynamicBossMusic::Audio {
 
             if (enabled.empty()) {
                 // Nothing to play
-            } else if (enabled.size() == 1 || !UI::Settings.randomizeTracks) {
-                chosenPath = enabled.front();
             } else {
-                static std::mt19937 rng(std::random_device{}());
-                std::uniform_int_distribution<size_t> dist(0, enabled.size() - 1);
-                for (int attempt = 0; attempt < 6; ++attempt) {
-                    chosenPath = enabled[dist(rng)];
-                    if (chosenPath != _lastPlayedTrack) break;
-                }
+                chosenPath = PickTrackLocked((isAmbient ? "ambient:" : "combat:") + usedCategory, enabled);
             }
             if (!chosenPath.empty()) {
                 chosenName = PathToUtf8(Utf8ToPath(chosenPath).filename());
@@ -481,12 +581,36 @@ namespace DynamicBossMusic::Audio {
             return;
         }
 
+        // Decide looping: ambient playlists with >1 track should NOT loop so we can advance.
+        bool loop = true;
         {
             std::lock_guard<std::mutex> lock(_mutex);
+            size_t enabledCount = 0;
+            std::string usedKey = FindCategoryKey(_categoryFilePaths, usedCategory);
+            if (usedKey.empty()) usedKey = usedCategory;
+            auto it = _categoryFilePaths.find(usedKey);
+            if (it != _categoryFilePaths.end()) {
+                for (const auto& p : it->second) if (!IsTrackDisabled(usedKey, p)) ++enabledCount;
+            }
+            auto libIt = _categoryFilePaths.find("Library");
+            if (libIt != _categoryFilePaths.end()) {
+                for (const auto& p : libIt->second) {
+                    if (UI::IsLibraryAssignedTo(p, usedKey) && !IsTrackDisabled("Library", p) && !IsTrackDisabled(usedKey, p)) {
+                        // avoid double count if also in category list (rare)
+                        if (it == _categoryFilePaths.end() || std::find(it->second.begin(), it->second.end(), p) == it->second.end()) ++enabledCount;
+                    }
+                }
+            }
+            if (isAmbient && enabledCount > 1) loop = false;
+
             if (_isPlaying && _activeSound != nullptr) {
                 _pendingPath = chosenPath;
                 _pendingName = chosenName;
                 _pendingFadeIn = fadeInSec;
+                _pendingIsAmbient = isAmbient;
+                _pendingCategory = usedCategory;
+                _pendingLoop = loop;
+                _pendingStartFrame = 0;
                 _hasPending = true;
                 _isFadingOut = true;
                 float ticks = (UI::Settings.combatAmbientFadeDuration * 1000.0f) / 25.0f;
@@ -495,10 +619,10 @@ namespace DynamicBossMusic::Audio {
             }
         }
 
-        PlayFile(chosenPath, chosenName, fadeInSec);
+        PlayFile(chosenPath, chosenName, fadeInSec, isAmbient, usedCategory, loop, 0);
     }
 
-    void AudioEngine::PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec, const std::string& contextName) {
+    void AudioEngine::PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec, const std::string& contextName, bool isAmbient) {
         if (_scenePaused.load()) return;
         std::vector<std::string> valid;
         {
@@ -518,19 +642,22 @@ namespace DynamicBossMusic::Audio {
         if (valid.empty()) return;
 
         std::string chosenPath;
-        if (valid.size() == 1 || !UI::Settings.randomizeTracks) chosenPath = valid.front();
-        else {
-            static std::mt19937 rng(std::random_device{}());
-            std::uniform_int_distribution<size_t> dist(0, valid.size() - 1);
-            for (int i = 0; i < 6; ++i) { chosenPath = valid[dist(rng)]; if (chosenPath != _lastPlayedTrack) break; }
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            chosenPath = PickTrackLocked("refs:" + contextName, valid);
         }
         std::string chosenName = PathToUtf8(Utf8ToPath(chosenPath).filename());
+        bool loop = !(isAmbient && valid.size() > 1);
         {
             std::lock_guard<std::mutex> lock(_mutex);
             if (_isPlaying && _activeSound != nullptr) {
                 _pendingPath = chosenPath;
                 _pendingName = chosenName;
                 _pendingFadeIn = fadeInSec;
+                _pendingIsAmbient = isAmbient;
+                _pendingCategory = contextName;
+                _pendingLoop = loop;
+                _pendingStartFrame = 0;
                 _hasPending = true;
                 _isFadingOut = true;
                 float ticks = (UI::Settings.combatAmbientFadeDuration * 1000.0f) / 25.0f;
@@ -538,10 +665,10 @@ namespace DynamicBossMusic::Audio {
                 return;
             }
         }
-        PlayFile(chosenPath, chosenName, fadeInSec);
+        PlayFile(chosenPath, chosenName, fadeInSec, isAmbient, contextName, loop, 0);
     }
 
-    void AudioEngine::PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec) {
+    void AudioEngine::PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec, bool isAmbient, const std::string& categoryContext, bool loop, std::uint64_t startFrame) {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_scenePaused.load()) {
             return;
@@ -557,7 +684,7 @@ namespace DynamicBossMusic::Audio {
         StopImmediateInternal();
 
         _activeSound = new ma_sound();
-        ma_uint32 flags = MA_SOUND_FLAG_STREAM; // Büyük müzik dosyalarını RAM'i şişirmeden stream eder
+        ma_uint32 flags = MA_SOUND_FLAG_STREAM;
         ma_result res = InitSoundFromFilePath(_engine, ref, flags, _activeSound);
         if (res != MA_SUCCESS) {
             delete _activeSound;
@@ -565,9 +692,14 @@ namespace DynamicBossMusic::Audio {
             return;
         }
 
-        ma_sound_set_looping(_activeSound, MA_TRUE);
+        ma_sound_set_looping(_activeSound, loop ? MA_TRUE : MA_FALSE);
+        if (startFrame > 0) {
+            ma_sound_seek_to_pcm_frame(_activeSound, startFrame);
+        }
 
-        _targetVolume = UI::Settings.masterVolume;
+        _currentIsAmbient = isAmbient;
+        _currentCategoryContext = categoryContext;
+        _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
         _isFadingOut = false;
 
         if (fadeInSec <= 0.05f) {
@@ -575,7 +707,7 @@ namespace DynamicBossMusic::Audio {
             _fadeStepPerTick = 1.0f;
         } else {
             _currentFadeVolume = 0.0f;
-            float ticks = (fadeInSec * 1000.0f) / 25.0f; // Her 25ms'de bir adım
+            float ticks = (fadeInSec * 1000.0f) / 25.0f;
             _fadeStepPerTick = (_targetVolume.load() / std::max(1.0f, ticks));
         }
 
@@ -612,9 +744,151 @@ namespace DynamicBossMusic::Audio {
         _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
     }
 
-    void AudioEngine::SetMasterVolume(float volume) {
-        _targetVolume = std::clamp(volume, 0.0f, 1.0f);
+    void AudioEngine::SnapshotAmbientResume(const std::string& category) {
         std::lock_guard<std::mutex> lock(_mutex);
+        if (!_isPlaying || _activeSound == nullptr) return;
+        if (!_currentIsAmbient) return;
+        // Only snapshot if this is the ambient category we care about (or any ambient).
+        if (!category.empty() && _currentCategoryContext != category) return;
+
+        ma_uint64 cursor = 0;
+        if (ma_sound_get_cursor_in_pcm_frames(_activeSound, &cursor) != MA_SUCCESS) {
+            cursor = 0;
+        }
+        _ambientResumeRef = _lastPlayedTrack;
+        _ambientResumeCategory = _currentCategoryContext;
+        _ambientResumeFrame = cursor;
+        _hasAmbientResume = !_ambientResumeRef.empty() && !_ambientResumeCategory.empty();
+    }
+
+    bool AudioEngine::TryResumeAmbient(const std::string& category, float fadeInSec) {
+        std::string ref;
+        std::string cat;
+        std::uint64_t frame = 0;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            // Already playing/resuming an ambient track for this category: do
+            // not restart it or fall back to a fresh random track.
+            if (!_isFadingOut && _activeSound != nullptr && _isPlaying &&
+                _currentIsAmbient && !_currentCategoryContext.empty() &&
+                (category.empty() || _currentCategoryContext == category)) {
+                return true;
+            }
+            if (_hasPending && _pendingIsAmbient &&
+                (category.empty() || _pendingCategory == category)) {
+                return true;
+            }
+            if (!_hasAmbientResume) return false;
+            if (!category.empty() && _ambientResumeCategory != category) return false;
+            ref = _ambientResumeRef;
+            cat = _ambientResumeCategory;
+            frame = _ambientResumeFrame;
+            if (ref.empty() || cat.empty()) {
+                _hasAmbientResume = false;
+                _ambientResumeRef.clear();
+                _ambientResumeCategory.clear();
+                _ambientResumeFrame = 0;
+                return false;
+            }
+        }
+
+        std::error_code ec;
+        if (!fs::exists(ResolveTrackRef(ref), ec) || ec) {
+            ClearAmbientResume();
+            return false;
+        }
+
+        std::string name = PathToUtf8(Utf8ToPath(ref).filename());
+        // Determine looping based on enabled track count for category.
+        bool loop = true;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            size_t enabledCount = 0;
+            auto it = _categoryFilePaths.find(cat);
+            if (it != _categoryFilePaths.end()) {
+                for (const auto& p : it->second) if (!IsTrackDisabled(cat, p)) ++enabledCount;
+            }
+            auto libIt = _categoryFilePaths.find("Library");
+            if (libIt != _categoryFilePaths.end()) {
+                for (const auto& p : libIt->second) {
+                    if (UI::IsLibraryAssignedTo(p, cat) && !IsTrackDisabled("Library", p) && !IsTrackDisabled(cat, p)) {
+                        if (it == _categoryFilePaths.end() || std::find(it->second.begin(), it->second.end(), p) == it->second.end()) ++enabledCount;
+                    }
+                }
+            }
+            if (enabledCount > 1) loop = false;
+        }
+
+        // Consume the snapshot once it is successfully handed to playback so
+        // stale resume state cannot resurrect an old track later.
+        auto consumeSnapshot = [&]() {
+            if (_ambientResumeRef == ref && _ambientResumeCategory == cat) {
+                _hasAmbientResume = false;
+                _ambientResumeRef.clear();
+                _ambientResumeCategory.clear();
+                _ambientResumeFrame = 0;
+            }
+        };
+
+        // If something is already playing (shouldn't be), crossfade via normal path.
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (_isPlaying && _activeSound != nullptr) {
+                consumeSnapshot();
+                _pendingPath = ref;
+                _pendingName = name;
+                _pendingFadeIn = fadeInSec;
+                _pendingIsAmbient = true;
+                _pendingCategory = cat;
+                _pendingLoop = loop;
+                _pendingStartFrame = frame;
+                _hasPending = true;
+                _isFadingOut = true;
+                float ticks = (UI::Settings.combatAmbientFadeDuration * 1000.0f) / 25.0f;
+                _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
+                return true;
+            }
+            consumeSnapshot();
+        }
+
+        PlayFile(ref, name, fadeInSec, true, cat, loop, frame);
+        return true;
+    }
+
+    void AudioEngine::ClearAmbientResume() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _hasAmbientResume = false;
+        _ambientResumeRef.clear();
+        _ambientResumeCategory.clear();
+        _ambientResumeFrame = 0;
+    }
+
+    void AudioEngine::OnAmbientCategoryChanged(const std::string& newCategory) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_hasAmbientResume && !_ambientResumeCategory.empty() && _ambientResumeCategory != newCategory) {
+            _hasAmbientResume = false;
+            _ambientResumeRef.clear();
+            _ambientResumeCategory.clear();
+            _ambientResumeFrame = 0;
+        }
+    }
+
+    void AudioEngine::SetMasterVolume(float volume) {
+        UI::Settings.masterVolume = std::clamp(volume, 0.0f, 1.0f);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
+        if (_activeSound != nullptr && !_isFadingOut) {
+            _currentFadeVolume = _targetVolume.load();
+            ma_sound_set_volume(_activeSound, _currentFadeVolume.load());
+        }
+    }
+
+    void AudioEngine::SetMasterVolume(float volume, float combatVolume, float ambientVolume) {
+        UI::Settings.masterVolume = std::clamp(volume, 0.0f, 1.0f);
+        UI::Settings.combatVolume = std::clamp(combatVolume, 0.0f, 1.0f);
+        UI::Settings.ambientVolume = std::clamp(ambientVolume, 0.0f, 1.0f);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
         if (_activeSound != nullptr && !_isFadingOut) {
             _currentFadeVolume = _targetVolume.load();
             ma_sound_set_volume(_activeSound, _currentFadeVolume.load());
@@ -699,9 +973,25 @@ namespace DynamicBossMusic::Audio {
         return _currentTrackName;
     }
 
+    std::string AudioEngine::GetCurrentCategory() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _currentCategoryContext;
+    }
+
+    std::string AudioEngine::GetCurrentTrackRef() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _lastPlayedTrack;
+    }
+
+    bool AudioEngine::IsCurrentAmbient() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _currentIsAmbient;
+    }
+
     std::string AudioEngine::GetTrackFullPath(const std::string& category, const std::string& trackName) const {
         std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _categoryFilePaths.find(category);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        auto it = _categoryFilePaths.find(key);
         if (it == _categoryFilePaths.end()) return "";
         for (const auto& p : it->second) {
             if (p == trackName) return p;
@@ -726,14 +1016,16 @@ namespace DynamicBossMusic::Audio {
     std::vector<std::string> AudioEngine::GetTrackRefsForCategory(const std::string& category) const {
         std::lock_guard<std::mutex> lock(_mutex);
         std::vector<std::string> out;
-        auto it = _categoryFilePaths.find(category);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        if (key.empty()) key = category;
+        auto it = _categoryFilePaths.find(key);
         if (it != _categoryFilePaths.end()) out = it->second;
 
-        if (category != "Library") {
+        if (ToLowerAscii(key) != "library") {
             auto libIt = _categoryFilePaths.find("Library");
             if (libIt != _categoryFilePaths.end()) {
                 for (const auto& p : libIt->second) {
-                    if (!UI::IsLibraryAssignedTo(p, category)) continue;
+                    if (!UI::IsLibraryAssignedTo(p, key)) continue;
                     if (IsTrackDisabled("Library", p)) continue;
                     if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
                 }
@@ -742,42 +1034,129 @@ namespace DynamicBossMusic::Audio {
         return out;
     }
 
+    std::vector<std::string> AudioEngine::GetEnabledTrackRefsForCategory(const std::string& category) const {
+        std::vector<std::string> out;
+        if (category.empty() || ToLowerAscii(category) == "library") return out;
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        if (key.empty()) key = category;
+        auto it = _categoryFilePaths.find(key);
+        if (it != _categoryFilePaths.end()) {
+            for (const auto& p : it->second) {
+                if (!IsTrackDisabled(key, p)) out.push_back(p);
+            }
+        }
+
+        // Shared library tracks assigned to this category join its rotation.
+        auto libIt = _categoryFilePaths.find("Library");
+        if (libIt == _categoryFilePaths.end()) return out;
+        for (const auto& p : libIt->second) {
+            if (!UI::IsLibraryAssignedTo(p, key)) continue;
+            if (IsTrackDisabled("Library", p)) continue;
+            if (IsTrackDisabled(key, p)) continue;
+            if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+        }
+        return out;
+    }
+
+    bool AudioEngine::IsTrackInEnabledCategoryPool(const std::string& trackRef, const std::string& category) const {
+        const std::string nr = NormalizeTrackRef(trackRef);
+        if (nr.empty() || category.empty()) return false;
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        if (key.empty()) key = category;
+
+        auto it = _categoryFilePaths.find(key);
+        if (it != _categoryFilePaths.end()) {
+            for (const auto& p : it->second) {
+                if (p == nr && !IsTrackDisabled(key, p)) return true;
+            }
+        }
+        if (ToLowerAscii(key) == "library") return false;
+
+        // A shared Library track belongs to a category only while assigned to it
+        // and enabled in both the Library and the destination category.
+        auto libIt = _categoryFilePaths.find("Library");
+        if (libIt == _categoryFilePaths.end()) return false;
+        for (const auto& p : libIt->second) {
+            if (p != nr) continue;
+            if (!UI::IsLibraryAssignedTo(p, key)) continue;
+            if (IsTrackDisabled("Library", p)) continue;
+            if (IsTrackDisabled(key, p)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    void AudioEngine::PruneAmbientResumeForAssignments() {
+        std::string ref;
+        std::string cat;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            if (!_hasAmbientResume) return;
+            ref = _ambientResumeRef;
+            cat = _ambientResumeCategory;
+        }
+
+        const std::string nr = NormalizeTrackRef(ref);
+        bool valid = !nr.empty() && !cat.empty() && IsTrackInEnabledCategoryPool(nr, cat);
+        if (valid) {
+            std::error_code ec;
+            valid = fs::exists(ResolveTrackRef(nr), ec) && !ec;
+        }
+        if (valid) return;
+
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_hasAmbientResume && _ambientResumeRef == ref && _ambientResumeCategory == cat) {
+            _hasAmbientResume = false;
+            _ambientResumeRef.clear();
+            _ambientResumeCategory.clear();
+            _ambientResumeFrame = 0;
+        }
+    }
+
     bool AudioEngine::HasTracksForCategory(const std::string& category) const {
         std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _categoryFilePaths.find(category);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        if (key.empty()) key = category;
+        auto it = _categoryFilePaths.find(key);
         if (it != _categoryFilePaths.end() && !it->second.empty()) return true;
-        if (category == "Library") return false;
+        if (ToLowerAscii(key) == "library") return false;
 
         auto libIt = _categoryFilePaths.find("Library");
         if (libIt == _categoryFilePaths.end()) return false;
         for (const auto& p : libIt->second) {
-            if (UI::IsLibraryAssignedTo(p, category)) return true;
+            if (UI::IsLibraryAssignedTo(p, key)) return true;
         }
         return false;
     }
 
     bool AudioEngine::HasEnabledTracksForCategory(const std::string& category) const {
         std::lock_guard<std::mutex> lock(_mutex);
-        auto it = _categoryFilePaths.find(category);
+        std::string key = FindCategoryKey(_categoryFilePaths, category);
+        if (key.empty()) key = category;
+        auto it = _categoryFilePaths.find(key);
         if (it != _categoryFilePaths.end()) {
             for (const auto& p : it->second) {
-                if (!IsTrackDisabled(category, p)) return true;
+                if (!IsTrackDisabled(key, p)) return true;
             }
         }
-        if (category == "Library") return false;
+        if (ToLowerAscii(key) == "library") return false;
 
         auto libIt = _categoryFilePaths.find("Library");
         if (libIt == _categoryFilePaths.end()) return false;
         for (const auto& p : libIt->second) {
-            if (!UI::IsLibraryAssignedTo(p, category)) continue;
+            if (!UI::IsLibraryAssignedTo(p, key)) continue;
             if (IsTrackDisabled("Library", p)) continue;
-            if (IsTrackDisabled(category, p)) continue;
+            if (IsTrackDisabled(key, p)) continue;
             return true;
         }
         return false;
     }
 
-    void AudioEngine::StartSoundLocked(const std::string& pathOrRef, const std::string& displayName, float fadeInSec) {
+    void AudioEngine::StartSoundLocked(const std::string& pathOrRef, const std::string& displayName, float fadeInSec, bool isAmbient, const std::string& categoryContext, bool loop, std::uint64_t startFrame) {
         _activeSound = new ma_sound();
         ma_uint32 flags = MA_SOUND_FLAG_STREAM;
         std::string ref = NormalizeTrackRef(pathOrRef);
@@ -788,9 +1167,14 @@ namespace DynamicBossMusic::Audio {
             return;
         }
 
-        ma_sound_set_looping(_activeSound, MA_TRUE);
+        ma_sound_set_looping(_activeSound, loop ? MA_TRUE : MA_FALSE);
+        if (startFrame > 0) {
+            ma_sound_seek_to_pcm_frame(_activeSound, startFrame);
+        }
 
-        _targetVolume = UI::Settings.masterVolume;
+        _currentIsAmbient = isAmbient;
+        _currentCategoryContext = categoryContext;
+        _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
         _isFadingOut = false;
 
         if (fadeInSec <= 0.05f) {
@@ -824,18 +1208,34 @@ namespace DynamicBossMusic::Audio {
         _isFadingOut = false;
         _currentFadeVolume = 0.0f;
         _currentTrackName = "None";
+        _currentCategoryContext.clear();
+        _currentIsAmbient = false;
         UI::CurrentlyPlayingTrack = "None";
 
         if (_hasPending && !_scenePaused.load()) {
             std::string p = _pendingPath;
             std::string n = _pendingName;
             float f = _pendingFadeIn;
+            bool amb = _pendingIsAmbient;
+            std::string cat = _pendingCategory;
+            bool loop = _pendingLoop;
+            std::uint64_t sf = _pendingStartFrame;
             _hasPending = false;
+            _pendingPath.clear();
+            _pendingName.clear();
+            _pendingCategory.clear();
+            _pendingStartFrame = 0;
             if (_engine != nullptr) {
-                StartSoundLocked(p, n, f);
+                StartSoundLocked(p, n, f, amb, cat, loop, sf);
             }
         } else {
             _hasPending = false;
+            _pendingPath.clear();
+            _pendingName.clear();
+            _pendingCategory.clear();
+            _pendingStartFrame = 0;
+            _pendingIsAmbient = false;
+            _pendingLoop = true;
         }
     }
 
@@ -903,13 +1303,67 @@ namespace DynamicBossMusic::Audio {
                     _isFadingOut = false;
                     ma_sound_start(_activeSound);
                     _currentFadeVolume = 0.0f;
+                    _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
                     float ticks = (_pauseFadeSec * 1000.0f) / 25.0f;
-                    _fadeStepPerTick = (UI::Settings.masterVolume / std::max(1.0f, ticks));
+                    _fadeStepPerTick = (_targetVolume.load() / std::max(1.0f, ticks));
+                }
+            }
+
+            // Ambient natural-end advancement (non-looping ambient playlists)
+            if (_currentIsAmbient && !_isFadingOut && !_paused && _activeSound != nullptr) {
+                if (ma_sound_at_end(_activeSound) == MA_TRUE) {
+                    std::string cat = _currentCategoryContext;
+                    const std::string finishedRef = _lastPlayedTrack;
+                    // Natural finish clears only the resume snapshot belonging to
+                    // the finished track/category.
+                    if (_ambientResumeCategory == cat && (_ambientResumeRef.empty() || _ambientResumeRef == finishedRef)) {
+                        _hasAmbientResume = false;
+                        _ambientResumeRef.clear();
+                        _ambientResumeCategory.clear();
+                        _ambientResumeFrame = 0;
+                    }
+                    // Advance to the next ambient track in the same category.
+                    // Release the finished sound first (no pending crossfade is
+                    // active because _isFadingOut was false here).
+                    StopImmediateInternal();
+
+                    std::vector<std::string> enabled;
+                    auto appendCategoryRefs = [&](const std::string& c, std::vector<std::string>& out) {
+                        auto it = _categoryFilePaths.find(c);
+                        if (it != _categoryFilePaths.end()) {
+                            for (const auto& p : it->second) if (!IsTrackDisabled(c, p)) out.push_back(p);
+                        }
+                        if (c == "Library") return;
+                        auto libIt = _categoryFilePaths.find("Library");
+                        if (libIt == _categoryFilePaths.end()) return;
+                        for (const auto& p : libIt->second) {
+                            if (!UI::IsLibraryAssignedTo(p, c)) continue;
+                            if (IsTrackDisabled("Library", p) || IsTrackDisabled(c, p)) continue;
+                            if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+                        }
+                    };
+                    appendCategoryRefs(cat, enabled);
+                    if (!enabled.empty()) {
+                        const std::string chosen = PickTrackLocked("ambient:" + cat, enabled);
+                        if (!chosen.empty()) {
+                            const std::string name = PathToUtf8(Utf8ToPath(chosen).filename());
+                            // Multi-track ambient playlists play each track to its
+                            // full length; a single track loops normally.
+                            const bool loop = !(enabled.size() > 1);
+                            if (_engine != nullptr && !_scenePaused.load()) {
+                                StartSoundLocked(chosen, name, 0.5f, true, cat, loop, 0);
+                            }
+                        }
+                    }
+                    continue;
                 }
             }
 
             // Dialogue ducking state
             _dialogueDucked = _isDialogueOpen.load();
+
+            // Keep target in sync with settings in real time.
+            _targetVolume = EffectiveVolumeFor(_currentIsAmbient);
 
             float cur = _currentFadeVolume.load();
             float step = _fadeStepPerTick.load();
@@ -929,8 +1383,7 @@ namespace DynamicBossMusic::Audio {
                     ma_sound_set_volume(_activeSound, cur);
                 }
             } else {
-                float master = UI::Settings.masterVolume;
-                float desired = _dialogueDucked ? (master * 0.3f) : master;
+                float desired = _dialogueDucked ? (_targetVolume.load() * 0.3f) : _targetVolume.load();
                 float delta = 0.02f;
                 if (cur < desired - 0.001f) {
                     cur = std::min(desired, cur + delta);

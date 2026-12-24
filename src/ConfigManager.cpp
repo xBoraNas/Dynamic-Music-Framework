@@ -1,6 +1,8 @@
 #include "ConfigManager.h"
 #include "MenuUI.h"
 #include "AudioEngine.h"
+#include "MusicDetector.h"
+#include "AmbientDetector.h"
 
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -83,6 +85,11 @@ namespace DynamicBossMusic::Config {
                     if (j.contains("enabled")) UI::Settings.enabled = j["enabled"].get<bool>();
                     if (j.contains("enableCombatMusic")) UI::Settings.enableCombatMusic = j["enableCombatMusic"].get<bool>();
                     if (j.contains("masterVolume")) UI::Settings.masterVolume = j["masterVolume"].get<float>();
+                    // Backward compat: old configs only had masterVolume.
+                    if (j.contains("combatVolume")) UI::Settings.combatVolume = j["combatVolume"].get<float>();
+                    else if (j.contains("masterVolume")) UI::Settings.combatVolume = 1.0f;
+                    if (j.contains("ambientVolume")) UI::Settings.ambientVolume = j["ambientVolume"].get<float>();
+                    else if (j.contains("masterVolume")) UI::Settings.ambientVolume = 1.0f;
                     if (j.contains("fadeDuration")) UI::Settings.fadeDuration = j["fadeDuration"].get<float>();
                     if (j.contains("combatAmbientFadeDuration")) UI::Settings.combatAmbientFadeDuration = j["combatAmbientFadeDuration"].get<float>();
                     if (j.contains("muteVanillaCombat")) UI::Settings.muteVanillaCombat = j["muteVanillaCombat"].get<bool>();
@@ -139,7 +146,7 @@ namespace DynamicBossMusic::Config {
             SaveOverridesJson();
         }
 
-        Audio::AudioEngine::GetSingleton().SetMasterVolume(UI::Settings.masterVolume);
+        Audio::AudioEngine::GetSingleton().SetMasterVolume(UI::Settings.masterVolume, UI::Settings.combatVolume, UI::Settings.ambientVolume);
     }
 
     void Save() {
@@ -150,6 +157,8 @@ namespace DynamicBossMusic::Config {
             j["enabled"] = UI::Settings.enabled;
             j["enableCombatMusic"] = UI::Settings.enableCombatMusic;
             j["masterVolume"] = UI::Settings.masterVolume;
+            j["combatVolume"] = UI::Settings.combatVolume;
+            j["ambientVolume"] = UI::Settings.ambientVolume;
             j["fadeDuration"] = UI::Settings.fadeDuration;
             j["combatAmbientFadeDuration"] = UI::Settings.combatAmbientFadeDuration;
             j["muteVanillaCombat"] = UI::Settings.muteVanillaCombat;
@@ -178,5 +187,11 @@ namespace DynamicBossMusic::Config {
         } catch (...) {}
 
         SaveOverridesJson();
+
+        // Revalidate live playback and saved ambient resume state against the
+        // assignment/track state that was just persisted.
+        Audio::AudioEngine::GetSingleton().PruneAmbientResumeForAssignments();
+        Combat::MusicDetector::GetSingleton()->RevalidateActivePlayback();
+        Ambient::AmbientDetector::GetSingleton()->RevalidateActivePlayback();
     }
 }

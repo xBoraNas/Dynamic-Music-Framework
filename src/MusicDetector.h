@@ -22,6 +22,7 @@ namespace DynamicBossMusic::Combat {
         bool IsBossActive() const { return !_activeBosses.empty(); }
         void ValidateActiveBosses();
         void ForceEndEncounter();
+        void RevalidateActivePlayback();
 
         // SMF arayüzündeki "Grab Crosshair Target" butonu için yardımcı fonksiyon
         static std::string GetCrosshairTargetName();
@@ -38,14 +39,21 @@ namespace DynamicBossMusic::Combat {
         bool IsBossActor(RE::Actor* a_actor) const;
         std::string ResolveCategoryForBoss(RE::Actor* a_actor) const;
         std::vector<std::string> ResolvePhaseTracks(RE::Actor* a_boss, bool phase2) const;
+        std::vector<std::string> ResolveRegularCombatTracks(RE::Actor* a_actor) const;
         std::string GetActorFormKey(RE::Actor* a_actor) const;
         std::string GetActorEditorId(RE::Actor* a_actor) const;
         std::string GetBestBossName(RE::Actor* a_actor) const;
-        void StartBossEncounter(RE::Actor* a_boss);
-        void EndBossEncounter();
+        void StartEncounter(RE::Actor* a_actor, bool a_isBoss);
+        void StartEncounterMusic(RE::Actor* a_actor, bool a_isBoss, const std::string& a_category, const char* a_trigger);
+        void RemoveEncounterActor(RE::FormID a_id);
+        void EndEncounter();
         void SuppressVanillaCombatMusic();
 
+        // All actors currently tracked as part of the active combat encounter
+        // (including regular enemies and bosses).
         std::unordered_set<RE::FormID> _activeBosses;
+        // Actual boss actors inside _activeBosses (used for boss priority/phase2).
+        std::unordered_set<RE::FormID> _activeBossIDs;
         RE::FormID _primaryBossFormID = 0;
         bool _phase2Triggered = false;
         std::string _currentBossFormKey;
