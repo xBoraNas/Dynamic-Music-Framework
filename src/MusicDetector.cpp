@@ -2,6 +2,7 @@
 #include "AudioEngine.h"
 #include "AmbientDetector.h"
 #include "MenuUI.h"
+#include "ConfigManager.h"
 
 #include <SKSE/SKSE.h>
 
@@ -24,6 +25,10 @@ namespace DynamicBossMusic::Combat {
             if (hayLower.find(n) != std::string::npos) return true;
         }
         return false;
+    }
+
+    static bool EqualsIgnoreCase(const std::string& a, const std::string& b) {
+        return ToLower(a) == ToLower(b);
     }
 
     static std::string ActorDisplayName(RE::Actor* a_actor) {
@@ -122,6 +127,18 @@ namespace DynamicBossMusic::Combat {
         return {};
     }
 
+    // Defining/winning plugin of the actor's base TESNPC (used for plugin-wide rules).
+    static std::string GetActorPluginName(RE::Actor* a_actor) {
+        if (!a_actor) return {};
+        auto* base = a_actor->GetActorBase();
+        RE::TESForm* form = base ? static_cast<RE::TESForm*>(base) : static_cast<RE::TESForm*>(a_actor);
+        if (!form) return {};
+        auto* file = form->GetFile(0);
+        if (!file) return {};
+        auto name = file->GetFilename();
+        return std::string(name.data(), name.size());
+    }
+
     void MusicDetector::RegisterEvents() {
         auto* sourceHolder = RE::ScriptEventSourceHolder::GetSingleton();
         if (sourceHolder) {
@@ -162,10 +179,10 @@ namespace DynamicBossMusic::Combat {
         std::string lowerName = ToLower(actorName);
         std::string lowerEdid = ToLower(editorId);
 
-        // 1) JSON/FormID overrides (new) or legacy name overrides
-        for (const auto& ov : UI::Overrides) {
+        // 1) JSON/FormID overrides (user config > enabled presets) or legacy name overrides
+        for (const auto& ov : Config::GetEffectiveNpcOverrides()) {
             if (!OverrideHasAssignments(ov)) continue;
-            if (!formKey.empty() && !ov.formKey.empty() && ov.formKey == formKey) return true;
+            if (!formKey.empty() && !ov.formKey.empty() && EqualsIgnoreCase(ov.formKey, formKey)) return true;
             if (!ov.name.empty() && !actorName.empty() && ToLower(ov.name) == lowerName) return true;
         }
 
@@ -272,10 +289,10 @@ namespace DynamicBossMusic::Combat {
             return "Werewolves";
         }
 
-        // 1) JSON override by FormID/name (legacy compat: assignedCategory)
-        for (const auto& ov : UI::Overrides) {
+        // 1) JSON override by FormID/name (user config > enabled presets; legacy assignedCategory)
+        for (const auto& ov : Config::GetEffectiveNpcOverrides()) {
             if (!OverrideHasAssignments(ov)) continue;
-            bool match = (!formKey.empty() && !ov.formKey.empty() && ov.formKey == formKey)
+            bool match = (!formKey.empty() && !ov.formKey.empty() && EqualsIgnoreCase(ov.formKey, formKey))
                 || (!ov.name.empty() && !actorName.empty() && ToLower(ov.name) == lowerName);
             if (match) {
                 if (!ov.assignedCategory.empty()) return ov.assignedCategory;
@@ -361,10 +378,10 @@ namespace DynamicBossMusic::Combat {
             return false;
         };
 
-        // 1) JSON override by FormID/name
-        for (const auto& ov : UI::Overrides) {
+        // 1) JSON override by FormID/name (user config > enabled presets)
+        for (const auto& ov : Config::GetEffectiveNpcOverrides()) {
             if (!OverrideHasAssignments(ov)) continue;
-            bool match = (!formKey.empty() && !ov.formKey.empty() && ov.formKey == formKey)
+            bool match = (!formKey.empty() && !ov.formKey.empty() && EqualsIgnoreCase(ov.formKey, formKey))
                 || (!ov.name.empty() && !actorName.empty() && ToLower(ov.name) == lowerName);
             if (!match) continue;
             const auto& refs = phase2 ? ov.phase2 : ov.phase1;
@@ -379,6 +396,16 @@ namespace DynamicBossMusic::Combat {
                     auto catRefs = Audio::AudioEngine::GetSingleton().GetEnabledTrackRefsForCategory(ov.assignedCategory);
                     if (addValidRefs(catRefs, ov.assignedCategory)) return out;
                 }
+            }
+        }
+
+        // 1b) Plugin-wide rule (user config > enabled presets). Bosses use bossTracks;
+        // Phase 2 uses optional phase2Tracks (falls through when empty).
+        if (const auto* rule = Config::FindEffectivePluginRule(GetActorPluginName(a_boss))) {
+            if (phase2) {
+                if (addValidRefs(rule->phase2Tracks, "")) return out;
+            } else {
+                if (addValidRefs(rule->bossTracks, "")) return out;
             }
         }
 
@@ -468,6 +495,34 @@ namespace DynamicBossMusic::Combat {
             }
             return !out.empty();
         };
+
+        // 1) Direct FormID / NPC override (user config > enabled presets).
+        // (Override actors are usually boss-flagged, but this also covers e.g.
+        // falling back to regular combat when a boss encounter ends.)
+        const std::string actorName = GetBestBossName(a_actor);
+        const std::string formKey = GetActorFormKey(a_actor);
+        const std::string lowerName = ToLower(actorName);
+        for (const auto& ov : Config::GetEffectiveNpcOverrides()) {
+            if (!OverrideHasAssignments(ov)) continue;
+            bool match = (!formKey.empty() && !ov.formKey.empty() && EqualsIgnoreCase(ov.formKey, formKey))
+                || (!ov.name.empty() && !actorName.empty() && ToLower(ov.name) == lowerName);
+            if (!match) continue;
+            if (addValidRefs(ov.phase1, "Bosses")) return out;
+            if (!ov.assignedTrack.empty()) {
+                std::vector<std::string> one{ ov.assignedTrack };
+                if (addValidRefs(one, ov.assignedCategory.empty() ? "Bosses" : ov.assignedCategory)) return out;
+            }
+            if (!ov.assignedCategory.empty()) {
+                auto catRefs = Audio::AudioEngine::GetSingleton().GetEnabledTrackRefsForCategory(ov.assignedCategory);
+                if (addValidRefs(catRefs, ov.assignedCategory)) return out;
+            }
+        }
+
+        // 2) Plugin-wide rule for regular combat. bossOnly rules only apply to
+        // boss-flagged actors (handled by ResolvePhaseTracks).
+        if (const auto* rule = Config::FindEffectivePluginRule(GetActorPluginName(a_actor))) {
+            if (!rule->bossOnly && addValidRefs(rule->combatTracks, "")) return out;
+        }
 
         std::string cat = ResolveCategoryForBoss(a_actor);
         auto hasCat = [&](const std::string& c) { return Audio::AudioEngine::GetSingleton().HasTracksForCategory(c); };
@@ -717,7 +772,7 @@ namespace DynamicBossMusic::Combat {
         }
     }
 
-    void MusicDetector::EndEncounter() {
+    void MusicDetector::EndEncounter(bool a_suppressVanilla) {
         const bool hadEncounter = !_activeBosses.empty();
         _activeBosses.clear();
         _activeBossIDs.clear();
@@ -727,7 +782,9 @@ namespace DynamicBossMusic::Combat {
         _currentBossEditorId.clear();
         _currentBossName.clear();
         _currentCategory.clear();
-        SuppressVanillaCombatMusic();
+        if (a_suppressVanilla) {
+            SuppressVanillaCombatMusic();
+        }
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
 
         // Try to resume interrupted ambient (same category/track/position). Falls back to fresh ambient.
@@ -741,9 +798,16 @@ namespace DynamicBossMusic::Combat {
         if (!_activeBosses.empty() && (!UI::Settings.enabled || !UI::Settings.enableCombatMusic)) {
             SKSE::log::info("[DMF Combat] encounter ended: combat music gated off (enabled={} enableCombatMusic={})",
                 UI::Settings.enabled, UI::Settings.enableCombatMusic);
-            EndEncounter();
+            EndEncounter(false);
         }
         if (!UI::Settings.enabled || !UI::Settings.enableCombatMusic) return;
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (UI::Settings.muteVanillaCombat && player && player->IsInCombat()) {
+            // Re-verify every tick while combat music owns combat so Skyrim's
+            // music manager cannot restart a vanilla combat track after menus/loads.
+            SuppressVanillaCombatMusic();
+        }
 
         const bool hadBossBefore = !_activeBossIDs.empty();
         bool changed = false;
@@ -765,11 +829,6 @@ namespace DynamicBossMusic::Combat {
                 _primaryBossFormID = _activeBossIDs.empty() ? 0 : *_activeBossIDs.begin();
             }
         }
-        if (!_activeBosses.empty() && UI::Settings.muteVanillaCombat) {
-            // Re-verify every tick while custom combat music owns combat so Skyrim's
-            // music manager cannot restart a vanilla combat track after menus/loads.
-            SuppressVanillaCombatMusic();
-        }
         if (_activeBosses.empty()) {
             if (changed) {
                 EndEncounter();
@@ -781,7 +840,6 @@ namespace DynamicBossMusic::Combat {
                 if (auto* ui = RE::UI::GetSingleton()) {
                     loadingOrMainMenu = ui->IsMenuOpen("Loading Menu") || ui->IsMenuOpen("Main Menu");
                 }
-                auto* player = RE::PlayerCharacter::GetSingleton();
                 if (!loadingOrMainMenu && player && player->IsInCombat()) {
                     auto* target = player->GetActorRuntimeData().currentCombatTarget.get().get();
                     if (target && target != player && !target->IsDead() && !target->IsPlayerTeammate()) {
@@ -816,6 +874,75 @@ namespace DynamicBossMusic::Combat {
         _phase2Triggered = false;
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
         Ambient::AmbientDetector::GetSingleton()->ResetState();
+    }
+
+    void MusicDetector::OnCombatMusicSettingChanged() {
+        auto& engine = Audio::AudioEngine::GetSingleton();
+
+        if (!UI::Settings.enableCombatMusic) {
+            _activeBosses.clear();
+            _activeBossIDs.clear();
+            _primaryBossFormID = 0;
+            _phase2Triggered = false;
+            _currentBossFormKey.clear();
+            _currentBossEditorId.clear();
+            _currentBossName.clear();
+            _currentCategory.clear();
+            engine.Stop(UI::Settings.fadeDuration);
+            SKSE::log::info("[DMF Combat] combat music disabled -> cleared encounter (vanilla suppression released)");
+            return;
+        }
+
+        if (!UI::Settings.enabled) return;
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player || !player->IsInCombat()) return;
+
+        if (UI::Settings.muteVanillaCombat) {
+            SuppressVanillaCombatMusic();
+        }
+
+        // Restart playback for a still-tracked encounter instead of hitting
+        // StartEncounter's alreadyTracked early return.
+        RE::Actor* tracked = nullptr;
+        if (_primaryBossFormID != 0) {
+            tracked = RE::TESForm::LookupByID<RE::Actor>(_primaryBossFormID);
+        }
+        if (!tracked) {
+            for (auto id : _activeBosses) {
+                auto* candidate = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (candidate && !candidate->IsDead() && candidate->IsInCombat()) {
+                    tracked = candidate;
+                    break;
+                }
+            }
+        }
+        if (tracked && !tracked->IsDead() && tracked->IsInCombat()) {
+            const bool isBoss = _activeBossIDs.count(tracked->GetFormID()) != 0;
+            const std::string cat = ResolveCategoryForBoss(tracked);
+            _currentBossFormKey = GetActorFormKey(tracked);
+            _currentBossEditorId = GetActorEditorId(tracked);
+            _currentBossName = GetBestBossName(tracked);
+            _currentCategory = cat;
+            StartEncounterMusic(tracked, isBoss, cat, "combat music re-enabled");
+            return;
+        }
+
+        // Drop stale tracked state so StartEncounter can start a fresh encounter.
+        _activeBosses.clear();
+        _activeBossIDs.clear();
+        _primaryBossFormID = 0;
+        _phase2Triggered = false;
+        _currentBossFormKey.clear();
+        _currentBossEditorId.clear();
+        _currentBossName.clear();
+        _currentCategory.clear();
+
+        auto* target = player->GetActorRuntimeData().currentCombatTarget.get().get();
+        if (target && target != player && !target->IsDead() && !target->IsPlayerTeammate()) {
+            const bool isBoss = IsBossActor(target) || IsPlayerTransformedWerebeast();
+            StartEncounter(target, isBoss);
+        }
     }
 
     // =========================================================================

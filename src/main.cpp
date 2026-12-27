@@ -13,7 +13,7 @@ namespace {
         auto logsFolder = SKSE::log::log_directory();
         if (!logsFolder) return;
 
-        auto logFile = *logsFolder / "DynamicBossMusic.log";
+        auto logFile = *logsFolder / "DynamicMusicFramework.log";
         auto fileSink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logFile.string(), true);
         auto logger = std::make_shared<spdlog::logger>("global", std::move(fileSink));
 
@@ -26,6 +26,7 @@ namespace {
         switch (a_msg->type) {
             case SKSE::MessagingInterface::kDataLoaded: {
                 DynamicBossMusic::Config::Load();
+                DynamicBossMusic::Config::RefreshPresets();
 
                 bool ostimInstalled = false;
                 if (auto* dh = RE::TESDataHandler::GetSingleton()) {
@@ -71,7 +72,7 @@ namespace {
 
 
 SKSEPluginInfo(
-    .Version = SKSE::PluginDeclaration::VersionNumber{ 1, 2, 5, 0 },
+    .Version = SKSE::PluginDeclaration::VersionNumber{ 1, 3, 0, 0 },
     .Name = "DynamicMusicFramework",
     .Author = "Sonbora",
     .RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary

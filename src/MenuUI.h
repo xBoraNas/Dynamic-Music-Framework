@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <map>
 #include <set>
 #include <algorithm>
 
@@ -39,6 +40,41 @@ namespace DynamicBossMusic::UI {
 
     inline ModSettings Settings;
     inline std::vector<BossMusicOverride> Overrides;
+
+    // Plugin-wide rule (user config): applies to enemies whose base TESNPC is
+    // defined by the matching plugin filename (case-insensitive).
+    struct PluginRule {
+        std::string plugin;
+        bool bossOnly = false;
+        std::vector<std::string> combatTracks;
+        std::vector<std::string> bossTracks;
+        std::vector<std::string> phase2Tracks;
+    };
+    inline std::vector<PluginRule> PluginRules;
+
+    // Modular JSON preset loaded from Data/SKSE/Plugins/DynamicMusicFramework/Presets/*.json
+    struct PresetDefinition {
+        std::string fileName;       // filename only, used as persistent state key
+        std::string presetName;
+        std::string author;
+        std::string version;
+        std::string description;
+        int priority = 0;
+        std::vector<PluginRule> pluginRules;
+        std::vector<BossMusicOverride> npcOverrides;
+        std::unordered_map<std::string, std::vector<std::string>> categoryAdditions;
+        int missingTrackCount = 0;
+    };
+    inline std::vector<PresetDefinition> Presets;
+    inline std::map<std::string, bool> PresetStates; // filename -> enabled (missing = enabled)
+
+    inline bool IsPresetEnabled(const std::string& fileName) {
+        auto it = PresetStates.find(fileName);
+        return it == PresetStates.end() ? true : it->second;
+    }
+
+    // Loaded plugins containing at least one TESNPC, for the Plugin-Wide Rules dropdown.
+    inline std::vector<std::string> LoadedNpcPlugins;
 
     // ArayÃ¼z Ã¶nizleme durumu
     inline std::string CurrentlyPlayingTrack = "None";

@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <cstdint>
 
+#include "TrackCooldown.h"
+
 struct ma_engine;
 struct ma_sound;
 
@@ -59,6 +61,7 @@ namespace DynamicBossMusic::Audio {
         bool IsScenePaused() const { return _scenePaused.load(); }
         void ResetScenePause();
         bool IsPlaying() const;
+        bool ConsumeFocusRegainedEvent();
         std::string GetCurrentTrackName() const;
         std::string GetCurrentCategory() const;
         bool IsCurrentAmbient() const;
@@ -72,6 +75,12 @@ namespace DynamicBossMusic::Audio {
         std::vector<std::string> GetEnabledTrackRefsForCategory(const std::string& category) const;
         bool HasTracksForCategory(const std::string& category) const;
         bool HasEnabledTracksForCategory(const std::string& category) const;
+        bool HasPlayableTracksForCategory(const std::string& category) const;
+
+        // Failed-track cooldown controls
+        bool IsTrackOnCooldown(const std::string& pathOrRef) const;
+        void ClearTrackCooldown(const std::string& pathOrRef);
+        void ClearAllTrackCooldowns();
 
     private:
         AudioEngine() = default;
@@ -113,6 +122,7 @@ namespace DynamicBossMusic::Audio {
         // Focus handling
         void* _gameWindow = nullptr;
         bool _focusPaused = false;
+        std::atomic<bool> _focusRegainedEvent{ false };
 
         // Pause fade handling
         bool _paused = false;
@@ -129,8 +139,11 @@ namespace DynamicBossMusic::Audio {
         // Kategorilere göre tam dosya yolları
         std::unordered_map<std::string, std::vector<std::string>> _categoryFilePaths;
 
-        // No-immediate-repeat shuffle bags keyed by pool/category.
+        // Shuffle bags keyed by pool/category.
         std::unordered_map<std::string, std::vector<std::string>> _shuffleBags;
+
+        // Recently failed tracks (30s cooldown) to avoid retry/log spam.
+        TrackFailureCooldown _trackCooldown;
 
         // Fade ve arka plan kontrolü
         std::atomic<bool> _running{ false };

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "presetName": "Example Modular Preset",
+  "author": "Your Name",
+  "version": "1.0.0",
+  "description": "Example preset showing plugin-wide rules, an NPC override, and category track additions. Copy to Data/SKSE/Plugins/DynamicMusicFramework/Presets/ and replace the example plugin/FormID and track paths.",
+  "priority": 100,
+  "pluginRules": [
+    {
+      "plugin": "ExampleMod.esp",
+      "bossOnly": false,
+      "combatTracks": [
+        "Combat/General/example_combat.mp3"
+      ],
+      "bossTracks": [
+        "Combat/Bosses/example_boss.mp3"
+      ],
+      "phase2Tracks": [
+        "Combat/Phase2/example_phase2.mp3"
+      ]
+    }
+  ],
+  "npcOverrides": [
+    {
+      "plugin": "ExampleMod.esp",
+      "formId": "0x000801",
+      "phase1Tracks": [
+        "Library/example_boss_phase1.mp3"
+      ],
+      "phase2Tracks": [
+        "Library/example_boss_phase2.mp3"
+      ]
+    }
+  ],
+  "categoryAdditions": {
+    "Dragons": [
+      "Library/example_dragon_theme.mp3"
+    ],
+    "Dungeons": [
+      "SharedLibrary/example_dungeon_theme.mp3"
+    ]
+  }
+}

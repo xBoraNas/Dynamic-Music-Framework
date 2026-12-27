@@ -444,7 +444,15 @@ namespace DynamicBossMusic::Ambient {
             return;
         }
 
-        DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ValidateActiveBosses();
+        const bool focusRegained = Audio::AudioEngine::GetSingleton().ConsumeFocusRegainedEvent();
+        auto* combatDetector = DynamicBossMusic::Combat::MusicDetector::GetSingleton();
+        combatDetector->ValidateActiveBosses();
+        if (focusRegained && UI::Settings.enableCombatMusic) {
+            auto* player = RE::PlayerCharacter::GetSingleton();
+            if (player && player->IsInCombat()) {
+                combatDetector->SuppressVanillaCombatMusic();
+            }
+        }
 
         if (UI::Settings.enableAmbient != _wasEnabled) {
             _wasEnabled = UI::Settings.enableAmbient;
@@ -536,6 +544,19 @@ namespace DynamicBossMusic::Ambient {
             }
             _currentCategory = "None";
             _ambientPlaying = false;
+            return;
+        }
+
+        // All enabled tracks in this category recently failed and are cooling
+        // down. Do not retry every 500 ms tick; wait for a cooldown to expire or
+        // for the category/pool to change.
+        if (!Audio::AudioEngine::GetSingleton().HasPlayableTracksForCategory(category)) {
+            const bool categoryChanged = (_currentCategory != category);
+            _currentCategory = category;
+            _ambientPlaying = false;
+            if (categoryChanged && Audio::AudioEngine::GetSingleton().IsPlaying()) {
+                Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
+            }
             return;
         }
 

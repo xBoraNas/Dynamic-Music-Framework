@@ -23,6 +23,8 @@ namespace DynamicBossMusic::Combat {
         void ValidateActiveBosses();
         void ForceEndEncounter();
         void RevalidateActivePlayback();
+        void OnCombatMusicSettingChanged();
+        void SuppressVanillaCombatMusic();
 
         // SMF arayüzündeki "Grab Crosshair Target" butonu için yardımcı fonksiyon
         static std::string GetCrosshairTargetName();
@@ -46,8 +48,7 @@ namespace DynamicBossMusic::Combat {
         void StartEncounter(RE::Actor* a_actor, bool a_isBoss);
         void StartEncounterMusic(RE::Actor* a_actor, bool a_isBoss, const std::string& a_category, const char* a_trigger);
         void RemoveEncounterActor(RE::FormID a_id);
-        void EndEncounter();
-        void SuppressVanillaCombatMusic();
+        void EndEncounter(bool a_suppressVanilla = true);
 
         // All actors currently tracked as part of the active combat encounter
         // (including regular enemies and bosses).
