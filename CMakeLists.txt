@@ -7,7 +7,7 @@ endif()
 
 project(
     DynamicMusicFramework
-    VERSION 1.3.0
+    VERSION 1.3.5
     LANGUAGES CXX
 )
 
@@ -41,6 +41,9 @@ add_library(${PROJECT_NAME} SHARED
     src/AudioEngine.cpp
     src/MusicDetector.cpp
     src/AmbientDetector.cpp
+    src/MusicCompatibility.cpp
+    src/HotkeyManager.cpp
+    src/LoadGate.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE

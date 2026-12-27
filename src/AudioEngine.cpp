@@ -314,37 +314,41 @@ namespace DynamicBossMusic::Audio {
             newTracks[category] = v;
         };
 
-        // MO2 VFS-safe: do not canonicalize; only create defaults if root is missing.
+        // MO2 VFS-safe: relative paths, no canonicalization. Create any missing
+        // default folders on every scan without touching existing files/folders.
         {
+            static constexpr const wchar_t* kDefaultFolders[] = {
+                L"Library",
+                L"Combat\\General",
+                L"Combat\\Phase2",
+                L"Combat\\Bosses",
+                L"Combat\\Dragons",
+                L"Combat\\LegendaryDragons",
+                L"Combat\\Undead",
+                L"Combat\\Vampires",
+                L"Combat\\Daedra",
+                L"Combat\\Dwarven",
+                L"Combat\\Falmer",
+                L"Combat\\Ghosts",
+                L"Combat\\Spriggans",
+                L"Combat\\Creatures",
+                L"Combat\\Animals",
+                L"Combat\\Giants",
+                L"Combat\\Trolls",
+                L"Combat\\Werewolves",
+                L"Combat\\GiantsTrolls",
+                L"Combat\\CivilWar",
+                L"Combat\\CivilWarFinale",
+                L"Combat\\NPCs",
+                L"UniqueBosses",
+                L"World\\Towns",
+                L"World\\Inns",
+                L"World\\Exploration",
+            };
             std::error_code ec;
-            bool rootExists = fs::exists(kMusicBasePath, ec) && fs::is_directory(kMusicBasePath, ec);
-            if (!rootExists) {
-                fs::create_directories(kMusicBasePath / L"Library", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"General", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Phase2", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Bosses", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Dragons", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"LegendaryDragons", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Undead", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Vampires", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Daedra", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Dwarven", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Falmer", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Ghosts", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Spriggans", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Creatures", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Animals", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Giants", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Trolls", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"Werewolves", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"GiantsTrolls", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"CivilWar", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"CivilWarFinale", ec);
-                fs::create_directories(kMusicBasePath / L"Combat" / L"NPCs", ec);
-                fs::create_directories(kMusicBasePath / L"UniqueBosses", ec);
-                fs::create_directories(kMusicBasePath / L"World" / L"Towns", ec);
-                fs::create_directories(kMusicBasePath / L"World" / L"Inns", ec);
-                fs::create_directories(kMusicBasePath / L"World" / L"Exploration", ec);
+            for (const auto* rel : kDefaultFolders) {
+                fs::create_directories(kMusicBasePath / rel, ec);
+                ec.clear();
             }
         }
 
@@ -489,17 +493,35 @@ namespace DynamicBossMusic::Audio {
         UI::CategoryTracks.swap(newTracks);
         UI::Categories.swap(newCategories);
     }
-    static bool IsTrackDisabled(const std::string& category, const std::string& ref) {
+    static bool IsTrackDisabledImpl(const std::string& category, const std::string& ref) {
         // Support both ref-based keys and legacy filename keys
+        if (category.empty() || ref.empty()) return false;
         std::string keyRef = category + "|" + ref;
         if (UI::DisabledTracks.count(keyRef) > 0) return true;
         std::string fileName = PathToUtf8(Utf8ToPath(ref).filename());
+        if (fileName.empty() || fileName == ref) return false;
         std::string keyName = category + "|" + fileName;
         return UI::DisabledTracks.count(keyName) > 0;
     }
 
+    static bool IsTrackDisabled(const std::string& category, const std::string& ref) {
+        return IsTrackDisabledImpl(category, ref);
+    }
+
+    bool AudioEngine::IsTrackDisabled(const std::string& category, const std::string& ref) {
+        return IsTrackDisabledImpl(category, ref);
+    }
+
     static bool IsPresetAddedTrackDisabled(const std::string& category, const std::string& ref) {
-        return IsTrackDisabled(category, ref) || IsTrackDisabled("Library", ref);
+        return IsTrackDisabledImpl(category, ref) || IsTrackDisabledImpl("Library", ref);
+    }
+
+    bool AudioEngine::IsRefDisabledForContext(const std::string& context, const std::string& ref) {
+        if (ref.empty()) return false;
+        if (!context.empty() && IsTrackDisabledImpl(context, ref)) return true;
+        if (!context.empty() && ToLowerAscii(context) == "library") return false;
+        if (IsTrackDisabledImpl("Library", ref)) return true;
+        return false;
     }
 
     static float EffectiveVolumeFor(bool isAmbient) {
@@ -676,16 +698,20 @@ namespace DynamicBossMusic::Audio {
             if (isAmbient && enabledCount > 1) loop = false;
 
             if (_isPlaying && _activeSound != nullptr) {
+                const bool combatToCombat = !isAmbient && !_currentIsAmbient;
+                const float crossfadeSec = std::clamp(
+                    combatToCombat ? UI::Settings.combatTransitionFadeSeconds : UI::Settings.combatAmbientFadeDuration,
+                    0.0f, 10.0f);
                 _pendingPath = chosenPath;
                 _pendingName = chosenName;
-                _pendingFadeIn = fadeInSec;
+                _pendingFadeIn = combatToCombat ? crossfadeSec : fadeInSec;
                 _pendingIsAmbient = isAmbient;
                 _pendingCategory = usedCategory;
                 _pendingLoop = loop;
                 _pendingStartFrame = 0;
                 _hasPending = true;
                 _isFadingOut = true;
-                float ticks = (UI::Settings.combatAmbientFadeDuration * 1000.0f) / 25.0f;
+                float ticks = (crossfadeSec * 1000.0f) / 25.0f;
                 _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
                 return;
             }
@@ -705,10 +731,7 @@ namespace DynamicBossMusic::Audio {
                 std::error_code ec;
                 if (!fs::exists(ResolveTrackRef(nr), ec) || ec) continue;
                 if (_trackCooldown.IsActive(nr)) continue;
-                if (!contextName.empty()) {
-                    if (UI::DisabledTracks.count(contextName + "|" + nr) > 0) continue;
-                    if (UI::DisabledTracks.count(contextName + "|" + PathToUtf8(Utf8ToPath(nr).filename())) > 0) continue;
-                }
+                if (IsRefDisabledForContext(contextName, nr)) continue;
                 valid.push_back(nr);
             }
         }
@@ -724,16 +747,20 @@ namespace DynamicBossMusic::Audio {
         {
             std::lock_guard<std::mutex> lock(_mutex);
             if (_isPlaying && _activeSound != nullptr) {
+                const bool combatToCombat = !isAmbient && !_currentIsAmbient;
+                const float crossfadeSec = std::clamp(
+                    combatToCombat ? UI::Settings.combatTransitionFadeSeconds : UI::Settings.combatAmbientFadeDuration,
+                    0.0f, 10.0f);
                 _pendingPath = chosenPath;
                 _pendingName = chosenName;
-                _pendingFadeIn = fadeInSec;
+                _pendingFadeIn = combatToCombat ? crossfadeSec : fadeInSec;
                 _pendingIsAmbient = isAmbient;
                 _pendingCategory = contextName;
                 _pendingLoop = loop;
                 _pendingStartFrame = 0;
                 _hasPending = true;
                 _isFadingOut = true;
-                float ticks = (UI::Settings.combatAmbientFadeDuration * 1000.0f) / 25.0f;
+                float ticks = (crossfadeSec * 1000.0f) / 25.0f;
                 _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
                 return;
             }
@@ -825,6 +852,41 @@ namespace DynamicBossMusic::Audio {
         _isFadingOut = true;
         float ticks = (fadeOutSec * 1000.0f) / 25.0f;
         _fadeStepPerTick = std::max(0.005f, _currentFadeVolume.load() / std::max(1.0f, ticks));
+    }
+
+    void AudioEngine::StopImmediateForLoad() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _hasPending = false;
+        _pendingPath.clear();
+        _pendingName.clear();
+        _pendingCategory.clear();
+        _pendingStartFrame = 0;
+        _pendingIsAmbient = false;
+        _pendingLoop = true;
+        _paused = false;
+        _resumeRequested = false;
+        _focusPaused = false;
+        _focusRegainedEvent.store(false, std::memory_order_release);
+        _scenePaused.store(false, std::memory_order_release);
+        _isDialogueOpen.store(false, std::memory_order_release);
+        _dialogueDucked = false;
+        _hasAmbientResume = false;
+        _ambientResumeRef.clear();
+        _ambientResumeCategory.clear();
+        _ambientResumeFrame = 0;
+        if (_activeSound != nullptr) {
+            ma_sound_stop(_activeSound);
+            ma_sound_uninit(_activeSound);
+            delete _activeSound;
+            _activeSound = nullptr;
+        }
+        _isPlaying = false;
+        _isFadingOut = false;
+        _currentFadeVolume = 0.0f;
+        _currentTrackName = "None";
+        _currentCategoryContext.clear();
+        _currentIsAmbient = false;
+        UI::CurrentlyPlayingTrack = "None";
     }
 
     void AudioEngine::SnapshotAmbientResume(const std::string& category) {
@@ -1002,6 +1064,9 @@ namespace DynamicBossMusic::Audio {
         _pauseFadeSec = fadeSec;
         if (paused) {
             if (_paused) return;
+            // Do not turn an in-progress Stop() fade-out into a pause; that
+            // would retain the sound and leave _isPlaying stuck true.
+            if (_isFadingOut.load() && !_hasPending) return;
             _paused = true;
             _isFadingOut = true;
             float ticks = (fadeSec * 1000.0f) / 25.0f;
@@ -1081,9 +1146,91 @@ namespace DynamicBossMusic::Audio {
         return _lastPlayedTrack;
     }
 
+    std::string AudioEngine::GetPendingTrackRef() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _hasPending ? _pendingPath : std::string{};
+    }
+
+    std::string AudioEngine::GetPendingCategory() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _hasPending ? _pendingCategory : std::string{};
+    }
+
+    bool AudioEngine::HasPendingAmbientTrack() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _hasPending && _pendingIsAmbient;
+    }
+
+    bool AudioEngine::HasPendingTrack() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _hasPending;
+    }
+
+    void AudioEngine::ClearPendingTrack() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _hasPending = false;
+        _pendingPath.clear();
+        _pendingName.clear();
+        _pendingCategory.clear();
+        _pendingStartFrame = 0;
+        _pendingIsAmbient = false;
+        _pendingLoop = true;
+    }
+
+    void AudioEngine::CancelPendingCrossfadeKeepCurrent() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!_hasPending) return;
+        _hasPending = false;
+        _pendingPath.clear();
+        _pendingName.clear();
+        _pendingCategory.clear();
+        _pendingStartFrame = 0;
+        _pendingIsAmbient = false;
+        _pendingLoop = true;
+        // If we were fading out only to start the pending track, keep current playing.
+        if (_isFadingOut.load() && _activeSound != nullptr && _isPlaying && !_paused && !_scenePaused.load()) {
+            _isFadingOut = false;
+            _currentFadeVolume = _targetVolume.load();
+            ma_sound_set_volume(_activeSound, _currentFadeVolume.load());
+        }
+    }
+
     bool AudioEngine::IsCurrentAmbient() const {
         std::lock_guard<std::mutex> lock(_mutex);
         return _currentIsAmbient;
+    }
+
+    PlaybackSnapshot AudioEngine::GetPlaybackState() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        PlaybackSnapshot snapshot;
+        snapshot.trackName = _currentTrackName;
+        snapshot.trackRef = _lastPlayedTrack;
+        snapshot.category = _currentCategoryContext;
+        snapshot.isAmbient = _currentIsAmbient;
+        snapshot.isPlaying = _isPlaying.load();
+        snapshot.isPaused = _paused;
+        snapshot.isFocusPaused = _focusPaused;
+        snapshot.isScenePaused = _scenePaused.load();
+        snapshot.isFadingOut = _isFadingOut.load();
+        snapshot.isDialogueOpen = _isDialogueOpen.load();
+        snapshot.isStopping = snapshot.isPlaying && snapshot.isFadingOut &&
+            !snapshot.isPaused && !_hasPending;
+        const float volume = _currentFadeVolume.load();
+        snapshot.isAudible = snapshot.isPlaying &&
+            !snapshot.isPaused &&
+            !snapshot.isFocusPaused &&
+            !snapshot.isScenePaused &&
+            !snapshot.isFadingOut &&
+            !snapshot.isStopping &&
+            volume > 0.001f;
+        return snapshot;
+    }
+
+    bool AudioEngine::HasCombatPlayback() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const bool activeCombat = _isPlaying.load() && _activeSound != nullptr && !_currentIsAmbient;
+        const bool pendingCombat = _hasPending && !_pendingIsAmbient;
+        return activeCombat || pendingCombat;
     }
 
     std::string AudioEngine::GetTrackFullPath(const std::string& category, const std::string& trackName) const {

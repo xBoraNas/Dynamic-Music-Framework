@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
@@ -207,6 +208,67 @@ namespace DynamicBossMusic::Config {
         return arr;
     }
 
+    static constexpr float kHudDisplaySecondsMin = 2.0f;
+    static constexpr float kHudDisplaySecondsMax = 30.0f;
+    static constexpr float kHudOpacityMin = 0.20f;
+    static constexpr float kHudOpacityMax = 1.00f;
+
+    static std::string NormalizeHudCorner(const std::string& raw) {
+        const std::string lower = ToLowerAscii(TrimAscii(raw));
+        if (lower == "topleft") return "TopLeft";
+        if (lower == "topright") return "TopRight";
+        if (lower == "bottomleft") return "BottomLeft";
+        if (lower == "bottomright") return "BottomRight";
+        return "TopRight";
+    }
+
+    static UI::NowPlayingHudSettings ParseNowPlayingHudSettings(const json& hud) {
+        UI::NowPlayingHudSettings out;
+        if (!hud.is_object()) return out;
+        if (hud.contains("enabled") && hud["enabled"].is_boolean()) {
+            out.enabled = hud["enabled"].get<bool>();
+        }
+        if (hud.contains("autoHide") && hud["autoHide"].is_boolean()) {
+            out.autoHide = hud["autoHide"].get<bool>();
+        }
+        if (hud.contains("displaySeconds") && hud["displaySeconds"].is_number()) {
+            const float value = hud["displaySeconds"].get<float>();
+            if (std::isfinite(value)) {
+                out.displaySeconds = std::clamp(value, kHudDisplaySecondsMin, kHudDisplaySecondsMax);
+            }
+        }
+        if (hud.contains("corner") && hud["corner"].is_string()) {
+            out.corner = NormalizeHudCorner(hud["corner"].get<std::string>());
+        }
+        if (hud.contains("opacity") && hud["opacity"].is_number()) {
+            const float value = hud["opacity"].get<float>();
+            if (std::isfinite(value)) {
+                out.opacity = std::clamp(value, kHudOpacityMin, kHudOpacityMax);
+            }
+        }
+        if (hud.contains("hideInMenus") && hud["hideInMenus"].is_boolean()) {
+            out.hideInMenus = hud["hideInMenus"].get<bool>();
+        }
+        return out;
+    }
+
+    static json NowPlayingHudToJson(const UI::NowPlayingHudSettings& hud) {
+        const float displaySeconds = std::isfinite(hud.displaySeconds)
+            ? std::clamp(hud.displaySeconds, kHudDisplaySecondsMin, kHudDisplaySecondsMax)
+            : 8.0f;
+        const float opacity = std::isfinite(hud.opacity)
+            ? std::clamp(hud.opacity, kHudOpacityMin, kHudOpacityMax)
+            : 0.85f;
+        json h;
+        h["enabled"] = hud.enabled;
+        h["autoHide"] = hud.autoHide;
+        h["displaySeconds"] = displaySeconds;
+        h["corner"] = NormalizeHudCorner(hud.corner);
+        h["opacity"] = opacity;
+        h["hideInMenus"] = hud.hideInMenus;
+        return h;
+    }
+
     static json SettingsToJson() {
         json s;
         s["enabled"] = UI::Settings.enabled;
@@ -216,12 +278,17 @@ namespace DynamicBossMusic::Config {
         s["ambientVolume"] = UI::Settings.ambientVolume;
         s["fadeDuration"] = UI::Settings.fadeDuration;
         s["combatAmbientFadeDuration"] = UI::Settings.combatAmbientFadeDuration;
+        s["combatTransitionFadeSeconds"] = UI::Settings.combatTransitionFadeSeconds;
+        s["rescanHotkey"] = UI::Settings.rescanHotkey;
         s["muteVanillaCombat"] = UI::Settings.muteVanillaCombat;
+        s["respectExternalMusic"] = UI::Settings.respectExternalMusic;
+        s["presetsEnabled"] = UI::Settings.presetsEnabled;
         s["enablePhase2"] = UI::Settings.enablePhase2;
         s["phase2HealthThreshold"] = UI::Settings.phase2HealthThreshold;
         s["randomizeTracks"] = UI::Settings.randomizeTracks;
         s["enableAmbient"] = UI::Settings.enableAmbient;
         s["autoPauseOStim"] = UI::Settings.autoPauseOStim;
+        s["nowPlayingHud"] = NowPlayingHudToJson(UI::Settings.nowPlayingHud);
         return s;
     }
 
@@ -240,12 +307,24 @@ namespace DynamicBossMusic::Config {
         loadFloat("ambientVolume", UI::Settings.ambientVolume);
         loadFloat("fadeDuration", UI::Settings.fadeDuration);
         loadFloat("combatAmbientFadeDuration", UI::Settings.combatAmbientFadeDuration);
+        loadFloat("combatTransitionFadeSeconds", UI::Settings.combatTransitionFadeSeconds);
+        if (s.contains("rescanHotkey") && s["rescanHotkey"].is_number_unsigned()) {
+            UI::Settings.rescanHotkey = s["rescanHotkey"].get<std::uint32_t>();
+        } else if (s.contains("rescanHotkey") && s["rescanHotkey"].is_number_integer()) {
+            const auto v = s["rescanHotkey"].get<std::int64_t>();
+            if (v >= 0) UI::Settings.rescanHotkey = static_cast<std::uint32_t>(v);
+        }
+        UI::Settings.combatTransitionFadeSeconds = std::clamp(UI::Settings.combatTransitionFadeSeconds, 0.2f, 10.0f);
         loadBool("muteVanillaCombat", UI::Settings.muteVanillaCombat);
+        loadBool("respectExternalMusic", UI::Settings.respectExternalMusic);
+        loadBool("presetsEnabled", UI::Settings.presetsEnabled);
         loadBool("enablePhase2", UI::Settings.enablePhase2);
         loadFloat("phase2HealthThreshold", UI::Settings.phase2HealthThreshold);
         loadBool("randomizeTracks", UI::Settings.randomizeTracks);
         loadBool("enableAmbient", UI::Settings.enableAmbient);
         loadBool("autoPauseOStim", UI::Settings.autoPauseOStim);
+        UI::Settings.nowPlayingHud = ParseNowPlayingHudSettings(
+            s.contains("nowPlayingHud") ? s["nowPlayingHud"] : json{});
         return true;
     }
 
@@ -702,6 +781,7 @@ namespace DynamicBossMusic::Config {
 
     static std::vector<const UI::PresetDefinition*> GetEnabledPresetsAscending() {
         std::vector<const UI::PresetDefinition*> enabled;
+        if (!UI::Settings.presetsEnabled) return enabled;
         enabled.reserve(UI::Presets.size());
         for (const auto& p : UI::Presets) {
             if (UI::IsPresetEnabled(p.fileName)) enabled.push_back(&p);
@@ -798,6 +878,10 @@ namespace DynamicBossMusic::Config {
         for (const auto& [cat, refs] : preset.categoryAdditions) {
             (void)cat;
             st.categoryTrackCount += static_cast<int>(refs.size());
+        }
+        if (!UI::Settings.presetsEnabled) {
+            st.state = PresetRuleStatus::State::GlobalDisabled;
+            return st;
         }
         if (!st.enabled) {
             st.state = PresetRuleStatus::State::Disabled;
@@ -921,12 +1005,25 @@ namespace DynamicBossMusic::Config {
                     else if (j.contains("masterVolume")) UI::Settings.ambientVolume = 1.0f;
                     if (j.contains("fadeDuration")) UI::Settings.fadeDuration = j["fadeDuration"].get<float>();
                     if (j.contains("combatAmbientFadeDuration")) UI::Settings.combatAmbientFadeDuration = j["combatAmbientFadeDuration"].get<float>();
+                    if (j.contains("combatTransitionFadeSeconds") && j["combatTransitionFadeSeconds"].is_number()) {
+                        UI::Settings.combatTransitionFadeSeconds = std::clamp(j["combatTransitionFadeSeconds"].get<float>(), 0.2f, 10.0f);
+                    }
+                    if (j.contains("rescanHotkey") && j["rescanHotkey"].is_number_unsigned()) {
+                        UI::Settings.rescanHotkey = j["rescanHotkey"].get<std::uint32_t>();
+                    } else if (j.contains("rescanHotkey") && j["rescanHotkey"].is_number_integer()) {
+                        const auto v = j["rescanHotkey"].get<std::int64_t>();
+                        if (v >= 0) UI::Settings.rescanHotkey = static_cast<std::uint32_t>(v);
+                    }
                     if (j.contains("muteVanillaCombat")) UI::Settings.muteVanillaCombat = j["muteVanillaCombat"].get<bool>();
+                    if (j.contains("respectExternalMusic")) UI::Settings.respectExternalMusic = j["respectExternalMusic"].get<bool>();
+                    if (j.contains("presetsEnabled")) UI::Settings.presetsEnabled = j["presetsEnabled"].get<bool>();
                     if (j.contains("enablePhase2")) UI::Settings.enablePhase2 = j["enablePhase2"].get<bool>();
                     if (j.contains("phase2HealthThreshold")) UI::Settings.phase2HealthThreshold = j["phase2HealthThreshold"].get<float>();
                     if (j.contains("randomizeTracks")) UI::Settings.randomizeTracks = j["randomizeTracks"].get<bool>();
                     if (j.contains("enableAmbient")) UI::Settings.enableAmbient = j["enableAmbient"].get<bool>();
                     if (j.contains("autoPauseOStim")) UI::Settings.autoPauseOStim = j["autoPauseOStim"].get<bool>();
+                    UI::Settings.nowPlayingHud = ParseNowPlayingHudSettings(
+                        j.contains("nowPlayingHud") ? j["nowPlayingHud"] : json{});
                     if (j.contains("disabledTracks") && j["disabledTracks"].is_array()) {
                         UI::DisabledTracks.clear();
                         for (const auto& t : j["disabledTracks"]) if (t.is_string()) UI::DisabledTracks.insert(t.get<std::string>());
@@ -1007,12 +1104,17 @@ namespace DynamicBossMusic::Config {
             j["ambientVolume"] = UI::Settings.ambientVolume;
             j["fadeDuration"] = UI::Settings.fadeDuration;
             j["combatAmbientFadeDuration"] = UI::Settings.combatAmbientFadeDuration;
+            j["combatTransitionFadeSeconds"] = std::clamp(UI::Settings.combatTransitionFadeSeconds, 0.2f, 10.0f);
+            j["rescanHotkey"] = UI::Settings.rescanHotkey;
             j["muteVanillaCombat"] = UI::Settings.muteVanillaCombat;
+            j["respectExternalMusic"] = UI::Settings.respectExternalMusic;
+            j["presetsEnabled"] = UI::Settings.presetsEnabled;
             j["enablePhase2"] = UI::Settings.enablePhase2;
             j["phase2HealthThreshold"] = UI::Settings.phase2HealthThreshold;
             j["randomizeTracks"] = UI::Settings.randomizeTracks;
             j["enableAmbient"] = UI::Settings.enableAmbient;
             j["autoPauseOStim"] = UI::Settings.autoPauseOStim;
+            j["nowPlayingHud"] = NowPlayingHudToJson(UI::Settings.nowPlayingHud);
             json disabledArr = json::array();
             for (const auto& t : UI::DisabledTracks) disabledArr.push_back(t);
             j["disabledTracks"] = disabledArr;

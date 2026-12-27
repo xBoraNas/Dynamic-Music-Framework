@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <cstdint>
 
+#include "MusicState.h"
 #include "TrackCooldown.h"
 
 struct ma_engine;
@@ -40,6 +41,7 @@ namespace DynamicBossMusic::Audio {
         void PlayRandomFromRefs(const std::vector<std::string>& refs, float fadeInSec = 2.0f, const std::string& contextName = "", bool isAmbient = false);
         void PlayFile(const std::string& pathOrRef, const std::string& displayName, float fadeInSec = 2.0f, bool isAmbient = false, const std::string& categoryContext = "", bool loop = true, std::uint64_t startFrame = 0);
         void Stop(float fadeOutSec = 2.0f);
+        void StopImmediateForLoad();
 
         // Ambient resume (combat interruption)
         void SnapshotAmbientResume(const std::string& category);
@@ -49,6 +51,12 @@ namespace DynamicBossMusic::Audio {
 
         // Assignment-save revalidation
         std::string GetCurrentTrackRef() const;
+        std::string GetPendingTrackRef() const;
+        std::string GetPendingCategory() const;
+        bool HasPendingAmbientTrack() const;
+        bool HasPendingTrack() const;
+        void ClearPendingTrack();
+        void CancelPendingCrossfadeKeepCurrent();
         bool IsTrackInEnabledCategoryPool(const std::string& trackRef, const std::string& category) const;
         void PruneAmbientResumeForAssignments();
 
@@ -65,11 +73,15 @@ namespace DynamicBossMusic::Audio {
         std::string GetCurrentTrackName() const;
         std::string GetCurrentCategory() const;
         bool IsCurrentAmbient() const;
+        PlaybackSnapshot GetPlaybackState() const;
+        bool HasCombatPlayback() const;
         std::string GetTrackFullPath(const std::string& category, const std::string& trackName) const;
 
         // Relative-path helpers (refs are relative to Data/Music/DynamicMusic, forward slashes)
         static std::string NormalizeTrackRef(std::string ref);
         static std::filesystem::path ResolveTrackRef(const std::string& ref);
+        static bool IsTrackDisabled(const std::string& category, const std::string& ref);
+        static bool IsRefDisabledForContext(const std::string& context, const std::string& ref);
         std::vector<std::string> GetAllTrackRefs() const;
         std::vector<std::string> GetTrackRefsForCategory(const std::string& category) const;
         std::vector<std::string> GetEnabledTrackRefsForCategory(const std::string& category) const;

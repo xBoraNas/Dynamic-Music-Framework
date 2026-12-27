@@ -3,6 +3,8 @@
 #include "AmbientDetector.h"
 #include "MenuUI.h"
 #include "ConfigManager.h"
+#include "MusicCompatibility.h"
+#include "LoadGate.h"
 
 #include <SKSE/SKSE.h>
 
@@ -364,18 +366,10 @@ namespace DynamicBossMusic::Combat {
                 if (nr.empty()) continue;
                 std::error_code ec;
                 if (!std::filesystem::exists(Audio::AudioEngine::ResolveTrackRef(nr), ec) || ec) continue;
-                if (!context.empty()) {
-                    if (UI::DisabledTracks.count(context + "|" + nr) > 0) continue;
-                    auto u8s = std::filesystem::u8path(nr).filename().u8string();
-                    std::string fileName;
-                    fileName.reserve(u8s.size());
-                    for (auto c : u8s) fileName.push_back(static_cast<char>(c));
-                    if (UI::DisabledTracks.count(context + "|" + fileName) > 0) continue;
-                }
+                if (Audio::AudioEngine::IsRefDisabledForContext(context, nr)) continue;
                 out.push_back(nr);
             }
-            if (!out.empty()) return true;
-            return false;
+            return !out.empty();
         };
 
         // 1) JSON override by FormID/name (user config > enabled presets)
@@ -399,13 +393,16 @@ namespace DynamicBossMusic::Combat {
             }
         }
 
+        // 3) Category/fallback chain
+        std::string cat = ResolveCategoryForBoss(a_boss);
+
         // 1b) Plugin-wide rule (user config > enabled presets). Bosses use bossTracks;
         // Phase 2 uses optional phase2Tracks (falls through when empty).
         if (const auto* rule = Config::FindEffectivePluginRule(GetActorPluginName(a_boss))) {
             if (phase2) {
-                if (addValidRefs(rule->phase2Tracks, "")) return out;
+                if (addValidRefs(rule->phase2Tracks, "Phase2")) return out;
             } else {
-                if (addValidRefs(rule->bossTracks, "")) return out;
+                if (addValidRefs(rule->bossTracks, "Bosses")) return out;
             }
         }
 
@@ -413,15 +410,12 @@ namespace DynamicBossMusic::Combat {
         auto tryUnique = [&](const std::string& keyName) -> bool {
             if (keyName.empty()) return false;
             std::string base = "UniqueBoss:" + keyName;
-            std::string cat = phase2 ? ("UniqueBossPhase2:" + keyName) : base;
-            auto refs = Audio::AudioEngine::GetSingleton().GetEnabledTrackRefsForCategory(cat);
-            return addValidRefs(refs, cat);
+            std::string uniqueCat = phase2 ? ("UniqueBossPhase2:" + keyName) : base;
+            auto refs = Audio::AudioEngine::GetSingleton().GetEnabledTrackRefsForCategory(uniqueCat);
+            return addValidRefs(refs, uniqueCat);
         };
         if (tryUnique(editorId)) return out;
         if (tryUnique(actorName)) return out;
-
-        // 3) Category/fallback chain
-        std::string cat = ResolveCategoryForBoss(a_boss);
         auto hasCat = [&](const std::string& c) { return Audio::AudioEngine::GetSingleton().HasTracksForCategory(c); };
 
         std::vector<std::string> chain;
@@ -483,14 +477,7 @@ namespace DynamicBossMusic::Combat {
                 if (nr.empty()) continue;
                 std::error_code ec;
                 if (!std::filesystem::exists(Audio::AudioEngine::ResolveTrackRef(nr), ec) || ec) continue;
-                if (!context.empty()) {
-                    if (UI::DisabledTracks.count(context + "|" + nr) > 0) continue;
-                    auto u8s = std::filesystem::u8path(nr).filename().u8string();
-                    std::string fileName;
-                    fileName.reserve(u8s.size());
-                    for (auto c : u8s) fileName.push_back(static_cast<char>(c));
-                    if (UI::DisabledTracks.count(context + "|" + fileName) > 0) continue;
-                }
+                if (Audio::AudioEngine::IsRefDisabledForContext(context, nr)) continue;
                 out.push_back(nr);
             }
             return !out.empty();
@@ -518,13 +505,13 @@ namespace DynamicBossMusic::Combat {
             }
         }
 
+        std::string cat = ResolveCategoryForBoss(a_actor);
+
         // 2) Plugin-wide rule for regular combat. bossOnly rules only apply to
         // boss-flagged actors (handled by ResolvePhaseTracks).
         if (const auto* rule = Config::FindEffectivePluginRule(GetActorPluginName(a_actor))) {
-            if (!rule->bossOnly && addValidRefs(rule->combatTracks, "")) return out;
+            if (!rule->bossOnly && addValidRefs(rule->combatTracks, cat)) return out;
         }
-
-        std::string cat = ResolveCategoryForBoss(a_actor);
         auto hasCat = [&](const std::string& c) { return Audio::AudioEngine::GetSingleton().HasTracksForCategory(c); };
 
         std::vector<std::string> chain;
@@ -548,24 +535,38 @@ namespace DynamicBossMusic::Combat {
         return out;
     }
 
+    bool MusicDetector::IsCombatBlockedByExternalMusic() const {
+        return Ambient::AmbientDetector::GetSingleton()->ShouldDeferCombatMusicForExternal();
+    }
+
+    bool MusicDetector::ShouldDeferEncounterEndForKillmove() const {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        return player && player->IsInKillMove();
+    }
+
+    void MusicDetector::SyncCombatStateFlags() {
+        _bossActive.store(!_activeBossIDs.empty(), std::memory_order_release);
+        _encounterActive.store(!_activeBosses.empty(), std::memory_order_release);
+    }
+
     void MusicDetector::SuppressVanillaCombatMusic() {
-        if (!UI::Settings.muteVanillaCombat) {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
+        if (!UI::Settings.enabled || !UI::Settings.enableCombatMusic || !UI::Settings.muteVanillaCombat) {
             return;
         }
+        if (!IsEncounterActive()) return;
+        if (Audio::AudioEngine::GetSingleton().IsScenePaused()) return;
+        if (IsCombatBlockedByExternalMusic()) return;
+        if (!Audio::AudioEngine::GetSingleton().HasCombatPlayback()) return;
 
-        // Finish vanilla combat/boss/battle/dragon music types so Skyrim's music
-        // manager cannot layer them over DMF combat playback.
+        // Finish only genuine vanilla/DLC combat/boss/battle/dragon types that
+        // currently have a kPlaying track. Never touch non-vanilla types.
         if (auto* dataHandler = RE::TESDataHandler::GetSingleton()) {
             for (auto* musicType : dataHandler->GetFormArray<RE::BGSMusicType>()) {
                 if (!musicType) continue;
-                const char* edid = musicType->GetFormEditorID();
-                const std::string id = ToLower(edid ? edid : "");
-                if (!ContainsAny(id, {"combat", "boss", "battle", "dragon"})) continue;
-                auto status = musicType->typeStatus;
-                if (status != RE::BSIMusicType::MUSIC_STATUS::kFinished &&
-                    status != RE::BSIMusicType::MUSIC_STATUS::kInactive) {
-                    musicType->DoFinish(true);
-                }
+                if (!MusicCompatibility::IsSuppressibleVanillaCombatMusicType(musicType)) continue;
+                musicType->DoFinish(true);
             }
         }
     }
@@ -589,7 +590,72 @@ namespace DynamicBossMusic::Combat {
             refs, UI::Settings.combatAmbientFadeDuration, a_category);
     }
 
+    void MusicDetector::TryPlayDeferredPhase2() {
+        if (!_phase2Deferred || _primaryBossFormID == 0) return;
+        if (IsCombatBlockedByExternalMusic()) return;
+        auto* boss = RE::TESForm::LookupByID<RE::Actor>(_primaryBossFormID);
+        if (!boss || boss->IsDead() || !boss->IsInCombat()) return;
+
+        _phase2Deferred = false;
+        _phase2Triggered = true;
+        auto phase2 = ResolvePhaseTracks(boss, true);
+        if (phase2.empty()) return;
+        Audio::AudioEngine::GetSingleton().PlayRandomFromRefs(phase2, UI::Settings.fadeDuration, "Phase2");
+        SuppressVanillaCombatMusic();
+        SKSE::log::info("[DMF Combat] external music ended -> starting deferred Phase 2 music");
+    }
+
+    void MusicDetector::TryStartDeferredCombatMusic() {
+        if (!_combatStartDeferred) return;
+        if (_activeBosses.empty()) {
+            _combatStartDeferred = false;
+            return;
+        }
+        if (Audio::AudioEngine::GetSingleton().IsScenePaused()) return;
+        if (IsCombatBlockedByExternalMusic()) return;
+
+        RE::Actor* actor = nullptr;
+        bool isBoss = false;
+        if (!_activeBossIDs.empty()) {
+            RE::FormID bossId = (_primaryBossFormID != 0 && _activeBossIDs.count(_primaryBossFormID) != 0)
+                ? _primaryBossFormID
+                : *_activeBossIDs.begin();
+            actor = RE::TESForm::LookupByID<RE::Actor>(bossId);
+            if (actor) isBoss = true;
+        }
+        if (!actor) {
+            for (auto id : _activeBosses) {
+                auto* candidate = RE::TESForm::LookupByID<RE::Actor>(id);
+                if (candidate && !candidate->IsDead() && candidate->IsInCombat()) {
+                    actor = candidate;
+                    isBoss = false;
+                    break;
+                }
+            }
+        }
+        if (!actor) return;
+
+        const bool firstStart = !_encounterMusicStarted;
+        const std::string category = ResolveCategoryForBoss(actor);
+        _phase2Triggered = false;
+        _currentBossFormKey = GetActorFormKey(actor);
+        _currentBossEditorId = GetActorEditorId(actor);
+        _currentBossName = GetBestBossName(actor);
+        _currentCategory = category;
+        _combatStartDeferred = false;
+        _encounterMusicStarted = true;
+        if (firstStart) {
+            Ambient::AmbientDetector::GetSingleton()->OnBossStart();
+        }
+        StartEncounterMusic(actor, isBoss, category, "external music ended");
+        SuppressVanillaCombatMusic();
+        SKSE::log::info("[DMF Combat] external music ended -> starting deferred combat music (boss={})",
+            isBoss ? "true" : "false");
+    }
+
     void MusicDetector::RevalidateActivePlayback() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
         if (_activeBosses.empty()) return;
 
         auto& engine = Audio::AudioEngine::GetSingleton();
@@ -645,15 +711,28 @@ namespace DynamicBossMusic::Combat {
             validRefs = ResolveRegularCombatTracks(actor);
         }
 
-        const std::string normCurrent = Audio::AudioEngine::NormalizeTrackRef(currentRef);
-        bool stillValid = false;
-        for (const auto& ref : validRefs) {
-            if (Audio::AudioEngine::NormalizeTrackRef(ref) == normCurrent) {
-                stillValid = true;
-                break;
+        auto isValidRef = [&](const std::string& ref) {
+            const std::string norm = Audio::AudioEngine::NormalizeTrackRef(ref);
+            if (norm.empty()) return false;
+            for (const auto& v : validRefs) {
+                if (Audio::AudioEngine::NormalizeTrackRef(v) == norm) return true;
             }
+            return false;
+        };
+
+        const bool currentValid = isValidRef(currentRef);
+        if (currentValid) {
+            // Current track is still allowed; only drop an invalid queued crossfade.
+            if (engine.HasPendingTrack() && !engine.IsCurrentAmbient()) {
+                const std::string pendingRef = engine.GetPendingTrackRef();
+                if (!pendingRef.empty() && !isValidRef(pendingRef)) {
+                    SKSE::log::info("[DMF Assignments] pending combat track '{}' no longer assigned for '{}' -> cleared",
+                        pendingRef, category);
+                    engine.CancelPendingCrossfadeKeepCurrent();
+                }
+            }
+            return;
         }
-        if (stillValid) return;
 
         if (validRefs.empty()) {
             SKSE::log::info("[DMF Assignments] active combat track '{}' no longer assigned for '{}' and pool is empty -> stop",
@@ -672,6 +751,8 @@ namespace DynamicBossMusic::Combat {
     }
 
     void MusicDetector::StartEncounter(RE::Actor* a_actor, bool a_isBoss) {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
         if (!a_actor) return;
 
         const RE::FormID id = a_actor->GetFormID();
@@ -719,6 +800,7 @@ namespace DynamicBossMusic::Combat {
             _activeBossIDs.insert(id);
             if (_primaryBossFormID == 0) _primaryBossFormID = id;
         }
+        SyncCombatStateFlags();
 
         const bool shouldPlay = !wasActive || (a_isBoss && !bossWasActive);
         if (!shouldPlay) {
@@ -728,12 +810,20 @@ namespace DynamicBossMusic::Combat {
         }
 
         _phase2Triggered = false;
+        _phase2Deferred = false;
         _currentBossFormKey = GetActorFormKey(a_actor);
         _currentBossEditorId = GetActorEditorId(a_actor);
         _currentBossName = GetBestBossName(a_actor);
         _currentCategory = category;
 
-        SuppressVanillaCombatMusic();
+        if (IsCombatBlockedByExternalMusic()) {
+            _combatStartDeferred = true;
+            LogCombatEval(a_actor, a_isBoss, category, noRefs, "defer: external/MTD music playing");
+            return;
+        }
+
+        _combatStartDeferred = false;
+        _encounterMusicStarted = true;
         if (!wasActive) {
             // Snapshot ambient once before the encounter (regular or boss) takes over.
             Ambient::AmbientDetector::GetSingleton()->OnBossStart();
@@ -743,12 +833,31 @@ namespace DynamicBossMusic::Combat {
             ? (a_isBoss ? "boss encounter start" : "regular encounter start")
             : "boss priority override";
         StartEncounterMusic(a_actor, a_isBoss, category, trigger);
+        SuppressVanillaCombatMusic();
     }
 
     void MusicDetector::RemoveEncounterActor(RE::FormID a_id) {
-        const bool wasTracked = _activeBosses.erase(a_id) > 0;
-        const bool wasBoss = _activeBossIDs.erase(a_id) > 0;
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
+        const bool wasTracked = _activeBosses.count(a_id) > 0;
         if (!wasTracked) return;
+
+        // During killmoves, don't end/fade combat music just because the last
+        // tracked target is already flagged dead. Keep encounter alive until
+        // killmove completes; ValidateActiveBosses will finish cleanup.
+        const bool wouldEndEncounter = (_activeBosses.size() == 1);
+        if (wouldEndEncounter && ShouldDeferEncounterEndForKillmove()) {
+            if (!_endDeferredForKillmove) {
+                SKSE::log::info("[DMF Combat] killmove active -> deferring combat end until killmove completes");
+            }
+            _endDeferredForKillmove = true;
+            return;
+        }
+
+        const bool wasBoss = _activeBossIDs.count(a_id) > 0;
+        _activeBosses.erase(a_id);
+        _activeBossIDs.erase(a_id);
+        SyncCombatStateFlags();
 
         if (_primaryBossFormID == a_id) {
             _primaryBossFormID = _activeBossIDs.empty() ? 0 : *_activeBossIDs.begin();
@@ -760,6 +869,7 @@ namespace DynamicBossMusic::Combat {
         if (wasBoss && _activeBossIDs.empty()) {
             // Boss left/died but regular enemies remain: return to regular combat music.
             _phase2Triggered = false;
+            _phase2Deferred = false;
             _primaryBossFormID = 0;
             if (auto* next = RE::TESForm::LookupByID<RE::Actor>(*_activeBosses.begin())) {
                 const std::string cat = ResolveCategoryForBoss(next);
@@ -767,24 +877,50 @@ namespace DynamicBossMusic::Combat {
                 _currentBossEditorId = GetActorEditorId(next);
                 _currentBossName = GetBestBossName(next);
                 _currentCategory = cat;
-                StartEncounterMusic(next, false, cat, "boss ended -> regular combat");
+                if (IsCombatBlockedByExternalMusic()) {
+                    _combatStartDeferred = true;
+                } else {
+                    const bool wasDeferred = _combatStartDeferred;
+                    _combatStartDeferred = false;
+                    if (wasDeferred && !_encounterMusicStarted) {
+                        Ambient::AmbientDetector::GetSingleton()->OnBossStart();
+                    }
+                    _encounterMusicStarted = true;
+                    StartEncounterMusic(next, false, cat, "boss ended -> regular combat");
+                    SuppressVanillaCombatMusic();
+                }
             }
         }
     }
 
     void MusicDetector::EndEncounter(bool a_suppressVanilla) {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        (void)a_suppressVanilla;
         const bool hadEncounter = !_activeBosses.empty();
+        const bool neverStarted = _combatStartDeferred && !_encounterMusicStarted;
         _activeBosses.clear();
         _activeBossIDs.clear();
         _primaryBossFormID = 0;
         _phase2Triggered = false;
+        _phase2Deferred = false;
+        _combatStartDeferred = false;
+        _encounterMusicStarted = false;
+        _endDeferredForKillmove = false;
         _currentBossFormKey.clear();
         _currentBossEditorId.clear();
         _currentBossName.clear();
         _currentCategory.clear();
-        if (a_suppressVanilla) {
-            SuppressVanillaCombatMusic();
+        SyncCombatStateFlags();
+
+        if (neverStarted) {
+            // Combat music never started because external/MTD music owned
+            // playback. Leave any externally paused ambient/resume state alone.
+            if (hadEncounter) {
+                SKSE::log::info("[DMF Combat] deferred encounter ended before external music ended");
+            }
+            return;
         }
+
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
 
         // Try to resume interrupted ambient (same category/track/position). Falls back to fresh ambient.
@@ -795,6 +931,13 @@ namespace DynamicBossMusic::Combat {
     }
 
     void MusicDetector::ValidateActiveBosses() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
+        if (_endDeferredForKillmove && !ShouldDeferEncounterEndForKillmove()) {
+            SKSE::log::info("[DMF Combat] killmove ended -> resuming deferred encounter cleanup");
+            _endDeferredForKillmove = false;
+        }
+
         if (!_activeBosses.empty() && (!UI::Settings.enabled || !UI::Settings.enableCombatMusic)) {
             SKSE::log::info("[DMF Combat] encounter ended: combat music gated off (enabled={} enableCombatMusic={})",
                 UI::Settings.enabled, UI::Settings.enableCombatMusic);
@@ -819,64 +962,113 @@ namespace DynamicBossMusic::Combat {
                 changed = true;
             }
         }
-        for (auto id : toRemove) {
-            _activeBosses.erase(id);
-            _activeBossIDs.erase(id);
-        }
-        if (changed) {
-            bool primaryStillBoss = _primaryBossFormID != 0 && _activeBossIDs.count(_primaryBossFormID) != 0;
-            if (!primaryStillBoss) {
-                _primaryBossFormID = _activeBossIDs.empty() ? 0 : *_activeBossIDs.begin();
+
+        const bool wouldEndFromRemoval = changed && (toRemove.size() == _activeBosses.size());
+        if (wouldEndFromRemoval && ShouldDeferEncounterEndForKillmove()) {
+            if (!_endDeferredForKillmove) {
+                SKSE::log::info("[DMF Combat] killmove active -> deferring combat end until killmove completes");
             }
-        }
-        if (_activeBosses.empty()) {
+            _endDeferredForKillmove = true;
+        } else {
+            for (auto id : toRemove) {
+                _activeBosses.erase(id);
+                _activeBossIDs.erase(id);
+            }
             if (changed) {
-                EndEncounter();
-            }
-            // Poll fallback: start combat music if the player is in combat but no
-            // encounter is tracked (missed combat event, or re-enabled mid-fight).
-            if (UI::Settings.masterVolume > 0.0f && UI::Settings.combatVolume > 0.0f) {
-                bool loadingOrMainMenu = false;
-                if (auto* ui = RE::UI::GetSingleton()) {
-                    loadingOrMainMenu = ui->IsMenuOpen("Loading Menu") || ui->IsMenuOpen("Main Menu");
+                SyncCombatStateFlags();
+                bool primaryStillBoss = _primaryBossFormID != 0 && _activeBossIDs.count(_primaryBossFormID) != 0;
+                if (!primaryStillBoss) {
+                    _primaryBossFormID = _activeBossIDs.empty() ? 0 : *_activeBossIDs.begin();
                 }
-                if (!loadingOrMainMenu && player && player->IsInCombat()) {
-                    auto* target = player->GetActorRuntimeData().currentCombatTarget.get().get();
-                    if (target && target != player && !target->IsDead() && !target->IsPlayerTeammate()) {
-                        bool isBoss = IsBossActor(target) || IsPlayerTransformedWerebeast();
-                        StartEncounter(target, isBoss);
+            }
+            if (_activeBosses.empty()) {
+                if (changed) {
+                    EndEncounter();
+                }
+                // Poll fallback: start combat music if the player is in combat but no
+                // encounter is tracked (missed combat event, or re-enabled mid-fight).
+                if (UI::Settings.masterVolume > 0.0f && UI::Settings.combatVolume > 0.0f) {
+                    bool loadingOrMainMenu = false;
+                    if (auto* ui = RE::UI::GetSingleton()) {
+                        loadingOrMainMenu = ui->IsMenuOpen("Loading Menu") || ui->IsMenuOpen("Main Menu");
+                    }
+                    if (!loadingOrMainMenu && player && player->IsInCombat()) {
+                        auto* target = player->GetActorRuntimeData().currentCombatTarget.get().get();
+                        if (target && target != player && !target->IsDead() && !target->IsPlayerTeammate()) {
+                            bool isBoss = IsBossActor(target) || IsPlayerTransformedWerebeast();
+                            StartEncounter(target, isBoss);
+                        }
+                    }
+                }
+            } else if (changed && hadBossBefore && _activeBossIDs.empty()) {
+                // Boss left/died but regular enemies remain: return to regular combat music.
+                _phase2Triggered = false;
+                _phase2Deferred = false;
+                _primaryBossFormID = 0;
+                if (auto* next = RE::TESForm::LookupByID<RE::Actor>(*_activeBosses.begin())) {
+                    const std::string cat = ResolveCategoryForBoss(next);
+                    _currentBossFormKey = GetActorFormKey(next);
+                    _currentBossEditorId = GetActorEditorId(next);
+                    _currentBossName = GetBestBossName(next);
+                    _currentCategory = cat;
+                    if (IsCombatBlockedByExternalMusic()) {
+                        _combatStartDeferred = true;
+                    } else {
+                        const bool wasDeferred = _combatStartDeferred;
+                        _combatStartDeferred = false;
+                        if (wasDeferred && !_encounterMusicStarted) {
+                            Ambient::AmbientDetector::GetSingleton()->OnBossStart();
+                        }
+                        _encounterMusicStarted = true;
+                        StartEncounterMusic(next, false, cat, "boss ended -> regular combat");
+                        SuppressVanillaCombatMusic();
                     }
                 }
             }
-        } else if (changed && hadBossBefore && _activeBossIDs.empty()) {
-            // Boss left/died but regular enemies remain: return to regular combat music.
-            _phase2Triggered = false;
-            _primaryBossFormID = 0;
-            if (auto* next = RE::TESForm::LookupByID<RE::Actor>(*_activeBosses.begin())) {
-                const std::string cat = ResolveCategoryForBoss(next);
-                _currentBossFormKey = GetActorFormKey(next);
-                _currentBossEditorId = GetActorEditorId(next);
-                _currentBossName = GetBestBossName(next);
-                _currentCategory = cat;
-                StartEncounterMusic(next, false, cat, "boss ended -> regular combat");
-            }
         }
+        TryStartDeferredCombatMusic();
+        TryPlayDeferredPhase2();
         // Safety: if no active encounter and ambient disabled, ensure music stops
         if (_activeBosses.empty() && !UI::Settings.enableAmbient && Audio::AudioEngine::GetSingleton().IsPlaying()) {
             Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
         }
     }
 
-    void MusicDetector::ForceEndEncounter() {
+    void MusicDetector::ResetStateForLoad() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
         _activeBosses.clear();
         _activeBossIDs.clear();
         _primaryBossFormID = 0;
         _phase2Triggered = false;
+        _phase2Deferred = false;
+        _combatStartDeferred = false;
+        _encounterMusicStarted = false;
+        _endDeferredForKillmove = false;
+        _currentBossFormKey.clear();
+        _currentBossEditorId.clear();
+        _currentBossName.clear();
+        _currentCategory.clear();
+        SyncCombatStateFlags();
+    }
+
+    void MusicDetector::ForceEndEncounter() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        _activeBosses.clear();
+        _activeBossIDs.clear();
+        _primaryBossFormID = 0;
+        _phase2Triggered = false;
+        _phase2Deferred = false;
+        _combatStartDeferred = false;
+        _encounterMusicStarted = false;
+        _endDeferredForKillmove = false;
+        SyncCombatStateFlags();
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
         Ambient::AmbientDetector::GetSingleton()->ResetState();
     }
 
     void MusicDetector::OnCombatMusicSettingChanged() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
         auto& engine = Audio::AudioEngine::GetSingleton();
 
         if (!UI::Settings.enableCombatMusic) {
@@ -884,6 +1076,11 @@ namespace DynamicBossMusic::Combat {
             _activeBossIDs.clear();
             _primaryBossFormID = 0;
             _phase2Triggered = false;
+            _phase2Deferred = false;
+            _combatStartDeferred = false;
+            _encounterMusicStarted = false;
+            _endDeferredForKillmove = false;
+            SyncCombatStateFlags();
             _currentBossFormKey.clear();
             _currentBossEditorId.clear();
             _currentBossName.clear();
@@ -897,10 +1094,6 @@ namespace DynamicBossMusic::Combat {
 
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player || !player->IsInCombat()) return;
-
-        if (UI::Settings.muteVanillaCombat) {
-            SuppressVanillaCombatMusic();
-        }
 
         // Restart playback for a still-tracked encounter instead of hitting
         // StartEncounter's alreadyTracked early return.
@@ -924,7 +1117,19 @@ namespace DynamicBossMusic::Combat {
             _currentBossEditorId = GetActorEditorId(tracked);
             _currentBossName = GetBestBossName(tracked);
             _currentCategory = cat;
+            if (IsCombatBlockedByExternalMusic()) {
+                _combatStartDeferred = true;
+                SKSE::log::info("[DMF Combat] combat music re-enabled; deferred while external/MTD music is playing");
+                return;
+            }
+            const bool wasDeferred = _combatStartDeferred;
+            _combatStartDeferred = false;
+            if (wasDeferred && !_encounterMusicStarted) {
+                Ambient::AmbientDetector::GetSingleton()->OnBossStart();
+            }
+            _encounterMusicStarted = true;
             StartEncounterMusic(tracked, isBoss, cat, "combat music re-enabled");
+            SuppressVanillaCombatMusic();
             return;
         }
 
@@ -933,6 +1138,10 @@ namespace DynamicBossMusic::Combat {
         _activeBossIDs.clear();
         _primaryBossFormID = 0;
         _phase2Triggered = false;
+        _phase2Deferred = false;
+        _combatStartDeferred = false;
+        _encounterMusicStarted = false;
+        SyncCombatStateFlags();
         _currentBossFormKey.clear();
         _currentBossEditorId.clear();
         _currentBossName.clear();
@@ -955,6 +1164,10 @@ namespace DynamicBossMusic::Combat {
         if (!a_event || !UI::Settings.enabled) {
             return RE::BSEventNotifyControl::kContinue;
         }
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
 
         auto* player = RE::PlayerCharacter::GetSingleton();
         if (!player) {
@@ -1002,8 +1215,12 @@ namespace DynamicBossMusic::Combat {
         if (!a_event || !UI::Settings.enabled || !UI::Settings.enablePhase2) {
             return RE::BSEventNotifyControl::kContinue;
         }
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
 
-        if (_primaryBossFormID == 0 || _phase2Triggered || !a_event->target) {
+        if (_primaryBossFormID == 0 || _phase2Triggered || _phase2Deferred || !a_event->target) {
             return RE::BSEventNotifyControl::kContinue;
         }
 
@@ -1028,6 +1245,10 @@ namespace DynamicBossMusic::Combat {
             if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
                 return RE::BSEventNotifyControl::kContinue;
             }
+            if (IsCombatBlockedByExternalMusic()) {
+                _phase2Deferred = true;
+                return RE::BSEventNotifyControl::kContinue;
+            }
             _phase2Triggered = true;
             SuppressVanillaCombatMusic();
             auto phase2 = ResolvePhaseTracks(boss, true);
@@ -1048,7 +1269,14 @@ namespace DynamicBossMusic::Combat {
         const RE::TESDeathEvent* a_event,
         RE::BSTEventSource<RE::TESDeathEvent>*) {
 
-        if (!a_event || !a_event->actorDying || _activeBosses.empty()) {
+        if (!a_event || !a_event->actorDying) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (_activeBosses.empty()) {
             return RE::BSEventNotifyControl::kContinue;
         }
 
@@ -1068,6 +1296,10 @@ namespace DynamicBossMusic::Combat {
         if (!a_event) {
             return RE::BSEventNotifyControl::kContinue;
         }
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
 
         const std::string_view menuName = a_event->menuName.c_str();
 
@@ -1083,7 +1315,11 @@ namespace DynamicBossMusic::Combat {
             menuName == RE::SleepWaitMenu::MENU_NAME) {
 
             float fade = (menuName == RE::MapMenu::MENU_NAME) ? 0.2f : UI::Settings.fadeDuration;
-            Audio::AudioEngine::GetSingleton().SetPaused(a_event->opening, fade);
+            if (a_event->opening) {
+                Audio::AudioEngine::GetSingleton().SetPaused(true, fade);
+            } else if (!Ambient::AmbientDetector::GetSingleton()->ShouldYieldToExternalMusic()) {
+                Audio::AudioEngine::GetSingleton().SetPaused(false, fade);
+            }
         }
 
         // Re-verify vanilla combat suppression whenever a menu closes while DMF
@@ -1092,7 +1328,7 @@ namespace DynamicBossMusic::Combat {
         if (!a_event->opening) {
             if (UI::Settings.enabled && UI::Settings.enableCombatMusic && UI::Settings.muteVanillaCombat) {
                 auto* player = RE::PlayerCharacter::GetSingleton();
-                bool dmfCombatActive = IsBossActive() ||
+                bool dmfCombatActive = IsEncounterActive() ||
                     (Audio::AudioEngine::GetSingleton().IsPlaying() &&
                      !Audio::AudioEngine::GetSingleton().IsCurrentAmbient()) ||
                     (player && player->IsInCombat());
@@ -1103,5 +1339,70 @@ namespace DynamicBossMusic::Combat {
         }
 
         return RE::BSEventNotifyControl::kContinue;
+    }
+
+    void MusicDetector::RescanAndSyncCombatNow() {
+        std::lock_guard<std::recursive_mutex> lock(_stateMutex);
+        if (LoadGate::IsGameLoadingOrSettling()) return;
+        ValidateActiveBosses();
+
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        if (!player) return;
+
+        const bool combatMusicEnabled = UI::Settings.enabled && UI::Settings.enableCombatMusic;
+        const bool inCombat = player->IsInCombat();
+        const bool externalBlocked = IsCombatBlockedByExternalMusic();
+        auto& engine = Audio::AudioEngine::GetSingleton();
+
+        if (!inCombat) {
+            if (IsEncounterActive() || engine.HasCombatPlayback()) {
+                ForceEndEncounter();
+            }
+            return;
+        }
+
+        if (!combatMusicEnabled) return;
+        if (externalBlocked) return;
+
+        // Scan nearby loaded actors in active combat with player; pick highest-priority valid target.
+        RE::Actor* best = nullptr;
+        bool bestBoss = false;
+        auto consider = [&](RE::Actor* a) {
+            if (!a || a == player || a->IsDead() || a->IsPlayerTeammate()) return;
+            if (!a->IsInCombat()) return;
+            if (a->IsHostileToActor(player) == false) return;
+            const bool isBoss = IsBossActor(a) || IsPlayerTransformedWerebeast();
+            if (!best || (isBoss && !bestBoss)) {
+                best = a;
+                bestBoss = isBoss;
+            }
+        };
+        if (auto* target = player->GetActorRuntimeData().currentCombatTarget.get().get()) {
+            consider(target);
+        }
+        if (!best) {
+            if (auto* pl = RE::ProcessLists::GetSingleton()) {
+                for (auto& handle : pl->highActorHandles) {
+                    auto p = handle.get();
+                    consider(p.get());
+                    if (bestBoss) break;
+                }
+            }
+        }
+
+        if (!best) {
+            // Player flagged in combat but no valid hostile targets found.
+            if (IsEncounterActive() || engine.HasCombatPlayback()) {
+                ForceEndEncounter();
+            }
+            return;
+        }
+
+        if (_activeBosses.empty() || !engine.IsPlaying() || engine.IsCurrentAmbient()) {
+            StartEncounter(best, bestBoss);
+            return;
+        }
+
+        RevalidateActivePlayback();
     }
 }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <RE/Skyrim.h>
+#include <atomic>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -19,12 +21,16 @@ namespace DynamicBossMusic::Combat {
         }
 
         void RegisterEvents();
-        bool IsBossActive() const { return !_activeBosses.empty(); }
+        // Thread-safe snapshots for cross-thread readers (HUD/UI/logging).
+        bool IsBossActive() const { return _bossActive.load(std::memory_order_acquire); }
+        bool IsEncounterActive() const { return _encounterActive.load(std::memory_order_acquire); }
         void ValidateActiveBosses();
         void ForceEndEncounter();
         void RevalidateActivePlayback();
         void OnCombatMusicSettingChanged();
+        void RescanAndSyncCombatNow();
         void SuppressVanillaCombatMusic();
+        void ResetStateForLoad();
 
         // SMF arayüzündeki "Grab Crosshair Target" butonu için yardımcı fonksiyon
         static std::string GetCrosshairTargetName();
@@ -37,6 +43,7 @@ namespace DynamicBossMusic::Combat {
 
     private:
         MusicDetector() = default;
+        mutable std::recursive_mutex _stateMutex;
 
         bool IsBossActor(RE::Actor* a_actor) const;
         std::string ResolveCategoryForBoss(RE::Actor* a_actor) const;
@@ -49,6 +56,11 @@ namespace DynamicBossMusic::Combat {
         void StartEncounterMusic(RE::Actor* a_actor, bool a_isBoss, const std::string& a_category, const char* a_trigger);
         void RemoveEncounterActor(RE::FormID a_id);
         void EndEncounter(bool a_suppressVanilla = true);
+        bool IsCombatBlockedByExternalMusic() const;
+        void SyncCombatStateFlags();
+        void TryStartDeferredCombatMusic();
+        void TryPlayDeferredPhase2();
+        bool ShouldDeferEncounterEndForKillmove() const;
 
         // All actors currently tracked as part of the active combat encounter
         // (including regular enemies and bosses).
@@ -57,6 +69,12 @@ namespace DynamicBossMusic::Combat {
         std::unordered_set<RE::FormID> _activeBossIDs;
         RE::FormID _primaryBossFormID = 0;
         bool _phase2Triggered = false;
+        bool _phase2Deferred = false;
+        bool _combatStartDeferred = false;
+        bool _encounterMusicStarted = false;
+        bool _endDeferredForKillmove = false;
+        std::atomic<bool> _bossActive{ false };
+        std::atomic<bool> _encounterActive{ false };
         std::string _currentBossFormKey;
         std::string _currentBossEditorId;
         std::string _currentBossName;

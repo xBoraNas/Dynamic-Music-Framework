@@ -7,6 +7,8 @@
 #include "MusicDetector.h"
 #include "AmbientDetector.h"
 #include "ConfigManager.h"
+#include "HotkeyManager.h"
+#include "LoadGate.h"
 
 namespace {
     void SetupLog() {
@@ -47,6 +49,7 @@ namespace {
                 }
                 DynamicBossMusic::Combat::MusicDetector::GetSingleton()->RegisterEvents();
                 DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->Register();
+                DynamicBossMusic::Hotkey::Register();
                 // Full TESNPC load-order scan/group cache (kDataLoaded).
                 DynamicBossMusic::UI::BuildNpcBrowserCache();
                 DynamicBossMusic::UI::RegisterMenu();
@@ -54,14 +57,21 @@ namespace {
                 break;
             }
 
-            case SKSE::MessagingInterface::kPreLoadGame:
+                        case SKSE::MessagingInterface::kPreLoadGame:
+                DynamicBossMusic::LoadGate::MarkLoading();
+                DynamicBossMusic::Hotkey::CancelBind();
+                DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ResetStateForLoad();
+                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->ResetForLoad();
+                DynamicBossMusic::Audio::AudioEngine::GetSingleton().StopImmediateForLoad();
+                break;
+
             case SKSE::MessagingInterface::kPostLoadGame:
             case SKSE::MessagingInterface::kNewGame:
-                // Kayıt yüklenirken/yüklendikten sonra veya yeni oyunda çalan müziği temizle
-                DynamicBossMusic::Audio::AudioEngine::GetSingleton().ResetScenePause();
-                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->ResetOStimSceneState();
-                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->StopCurrent();
-                DynamicBossMusic::Audio::AudioEngine::GetSingleton().Stop(0.3f);
+                DynamicBossMusic::Hotkey::CancelBind();
+                DynamicBossMusic::Combat::MusicDetector::GetSingleton()->ResetStateForLoad();
+                DynamicBossMusic::Ambient::AmbientDetector::GetSingleton()->ResetForLoad();
+                DynamicBossMusic::Audio::AudioEngine::GetSingleton().StopImmediateForLoad();
+                DynamicBossMusic::LoadGate::MarkPostLoad();
                 break;
 
             default:

@@ -13,7 +13,7 @@ namespace DynamicBossMusic::Config {
     };
 
     struct PresetRuleStatus {
-        enum class State { Disabled, Active, Partial, Overridden };
+        enum class State { Disabled, GlobalDisabled, Active, Partial, Overridden };
         State state = State::Disabled;
         bool enabled = false;
         int pluginRuleCount = 0;

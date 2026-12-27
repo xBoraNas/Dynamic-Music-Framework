@@ -6,8 +6,18 @@
 #include <map>
 #include <set>
 #include <algorithm>
+#include <cstdint>
 
 namespace DynamicBossMusic::UI {
+    struct NowPlayingHudSettings {
+        bool enabled = true;
+        bool autoHide = true;
+        float displaySeconds = 8.0f;
+        std::string corner = "TopRight";
+        float opacity = 0.85f;
+        bool hideInMenus = true;
+    };
+
     struct ModSettings {
         bool enabled = true;
         bool enableCombatMusic = true;
@@ -16,7 +26,12 @@ namespace DynamicBossMusic::UI {
         float ambientVolume = 1.00f;
         float fadeDuration = 2.0f;
         float combatAmbientFadeDuration = 1.5f;
+        float combatTransitionFadeSeconds = 2.0f;
+        std::uint32_t rescanHotkey = 0;
         bool muteVanillaCombat = true;
+        bool respectExternalMusic = true;
+        bool presetsEnabled = true;
+        NowPlayingHudSettings nowPlayingHud;
 
         bool enablePhase2 = true;
         float phase2HealthThreshold = 0.50f;
@@ -149,6 +164,8 @@ namespace DynamicBossMusic::UI {
     void BuildNpcBrowserCache();
     void RegisterMenu();
     void __stdcall RenderMainMenu();
+    void __stdcall RenderNowPlayingHud();
+    bool IsHotkeyCaptureBlocked(bool allowDuringBinding);
 }
 
 

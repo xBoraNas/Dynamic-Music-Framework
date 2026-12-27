@@ -1,7 +1,9 @@
 #include "AmbientDetector.h"
 #include "AudioEngine.h"
+#include "MusicCompatibility.h"
 #include "MusicDetector.h"
 #include "MenuUI.h"
+#include "LoadGate.h"
 
 #include <SKSE/SKSE.h>
 
@@ -28,9 +30,15 @@ namespace DynamicBossMusic::Ambient {
 
     void AmbientDetector::StopCurrent() {
         _currentCategory = "None";
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
+        _externalSeenSince = {};
+        _externalClearSince = {};
+        _lastExternalOwnerEdid.clear();
         _ambientPlaying = false;
         _lastLocationFormID = 0;
         _lastCellFormID = 0;
+        _pausedByExternalMusic.store(false, std::memory_order_release);
         Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
         Audio::AudioEngine::GetSingleton().ClearAmbientResume();
     }
@@ -39,15 +47,53 @@ namespace DynamicBossMusic::Ambient {
         _lastCellFormID = 0;
         _lastLocationFormID = 0;
         _currentCategory = "None";
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
+        _externalSeenSince = {};
+        _externalClearSince = {};
+        _lastExternalOwnerEdid.clear();
         _ambientPlaying = false;
+        _pausedByExternalMusic.store(false, std::memory_order_release);
+    }
+
+    void AmbientDetector::ResetForLoad() {
+        _lastCellFormID = 0;
+        _lastLocationFormID = 0;
+        _currentCategory = "None";
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
+        _externalSeenSince = {};
+        _externalClearSince = {};
+        _lastExternalOwnerEdid.clear();
+        _ambientPlaying = false;
+        _wasEnabled = false;
+        _pausedByExternalMusic.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(_externalSnapshotMutex);
+            _externalSnapshot = ExternalMusicSnapshot{};
+        }
+        ResetOStimSceneState();
     }
 
     void AmbientDetector::RevalidateActivePlayback() {
         if (!UI::Settings.enabled || !UI::Settings.enableAmbient) return;
-        if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) return;
 
         auto& engine = Audio::AudioEngine::GetSingleton();
         if (!engine.IsPlaying() || !engine.IsCurrentAmbient()) return;
+
+        // Drop a queued ambient crossfade that is no longer allowed (e.g. preset
+        // disabled while a crossfade to a preset-supplied track was pending).
+        if (engine.HasPendingAmbientTrack()) {
+            const std::string pendingRef = engine.GetPendingTrackRef();
+            const std::string pendingCategory = engine.GetPendingCategory();
+            const bool pendingValid = !pendingRef.empty() &&
+                (pendingCategory.empty() || engine.IsTrackInEnabledCategoryPool(pendingRef, pendingCategory));
+            if (!pendingValid) {
+                SKSE::log::info("[DMF Assignments] pending ambient track '{}' no longer assigned in '{}' -> cleared",
+                    pendingRef, pendingCategory.empty() ? "<none>" : pendingCategory);
+                engine.CancelPendingCrossfadeKeepCurrent();
+            }
+        }
 
         const std::string currentRef = engine.GetCurrentTrackRef();
         const std::string category = engine.GetCurrentCategory();
@@ -103,66 +149,184 @@ namespace DynamicBossMusic::Ambient {
         engine.PlayRandomFromCategory(replacementCategory, fade, true);
     }
 
-    void AmbientDetector::HandleExternalMusicCompatibility() {
-        auto* player = RE::PlayerCharacter::GetSingleton();
-        if (!player) return;
-
-        // During combat/boss, don't interfere
-        if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) return;
-        if (player->IsInCombat()) return;
-
-        // Special scene menus (OStim handled by dedicated scene-pause integration when installed)
-        bool specialMenuOpen = false;
-        if (auto* ui = RE::UI::GetSingleton()) {
-            const bool ostimMenu = ui->IsMenuOpen("OStim") || ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu");
-            specialMenuOpen = (ostimMenu && !(_ostimInstalled && UI::Settings.autoPauseOStim))
-                || ui->IsMenuOpen("Crafting") || ui->IsMenuOpen("Lockpicking") || ui->IsMenuOpen("Map Menu");
+    namespace {
+        bool IsHighPriorityVanillaMusic(const std::string& edid, std::uint8_t priority) {
+            if (priority <= 20) return true;
+            const std::string id = ToLower(edid);
+            return id.find("bard") != std::string::npos ||
+                   id.find("ostim") != std::string::npos ||
+                   id.find("quest") != std::string::npos ||
+                   id.find("levelup") != std::string::npos;
         }
-        if (specialMenuOpen) {
-            if (_ambientPlaying) StopCurrent();
+
+        bool ShouldYieldToSnapshot(const ExternalMusicSnapshot& snapshot) {
+            if (snapshot.customOrMtdPlaying) return true;
+            if (!snapshot.vanillaPlaying) return false;
+            return IsHighPriorityVanillaMusic(snapshot.ownerEdid, snapshot.priority);
+        }
+    }
+
+    ExternalMusicSnapshot AmbientDetector::GetExternalMusicSnapshot() const {
+        std::lock_guard<std::mutex> lock(_externalSnapshotMutex);
+        return _externalSnapshot;
+    }
+
+    bool AmbientDetector::ShouldYieldToExternalMusic() const {
+        if (!UI::Settings.enabled || !UI::Settings.respectExternalMusic) return false;
+        return ShouldYieldToSnapshot(GetExternalMusicSnapshot());
+    }
+
+    bool AmbientDetector::ShouldDeferCombatMusicForExternal() const {
+        if (!UI::Settings.respectExternalMusic) return false;
+        return GetExternalMusicSnapshot().customOrMtdPlaying;
+    }
+
+    bool AmbientDetector::IsGameMenuPauseOpen() const {
+        auto* ui = RE::UI::GetSingleton();
+        if (!ui) return false;
+        return ui->IsMenuOpen(RE::JournalMenu::MENU_NAME) ||
+               ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME) ||
+               ui->IsMenuOpen(RE::MagicMenu::MENU_NAME) ||
+               ui->IsMenuOpen(RE::MapMenu::MENU_NAME) ||
+               ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME);
+    }
+
+    bool AmbientDetector::IsSpecialSceneMenuOpen() const {
+        auto* ui = RE::UI::GetSingleton();
+        if (!ui) return false;
+        const bool ostimMenu = ui->IsMenuOpen("OStim") || ui->IsMenuOpen("OStimSceneMenu") || ui->IsMenuOpen("OStimAlignMenu");
+        return (ostimMenu && !(_ostimInstalled && UI::Settings.autoPauseOStim)) ||
+               ui->IsMenuOpen("Crafting") || ui->IsMenuOpen("Lockpicking") || ui->IsMenuOpen("Map Menu");
+    }
+
+    void AmbientDetector::HandleExternalMusicCompatibility() {
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return;
+        }
+        ExternalMusicSnapshot snapshot;
+        if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+            bool haveOwner = false;
+            bool bestOfficial = true;
+
+            for (auto* mt : dh->GetFormArray<RE::BGSMusicType>()) {
+                if (!mt) continue;
+                if (!MusicCompatibility::HasPlayingTrack(mt)) continue;
+
+                // Genuine vanilla combat/boss music is owned by MusicDetector
+                // (suppressed only while DMF owns combat playback). Never treat
+                // it as external ambient music or pause DMF ambient for it.
+                if (MusicCompatibility::IsVanillaCombatMusicType(mt)) {
+                    continue;
+                }
+                const bool official = MusicCompatibility::IsOfficialVanillaMusicType(mt);
+                if (official) {
+                    snapshot.vanillaPlaying = true;
+                } else {
+                    snapshot.customOrMtdPlaying = true;
+                }
+
+                const char* edid = mt->GetFormEditorID();
+                const std::string id = edid ? edid : "";
+                const std::string plugin = MusicCompatibility::GetEffectivePluginName(mt);
+                const std::uint8_t prio = mt->priority;
+
+                // Preserve legacy behavior for genuine vanilla low-priority
+                // music while DMF ambient owns playback: finish only the
+                // vanilla type. Custom/MTD types are never mutated.
+                if (official && !IsHighPriorityVanillaMusic(id, prio) &&
+                    UI::Settings.enabled && UI::Settings.respectExternalMusic &&
+                    _ambientPlaying &&
+                    Audio::AudioEngine::GetSingleton().IsPlaying() &&
+                    Audio::AudioEngine::GetSingleton().IsCurrentAmbient()) {
+                    mt->DoFinish(true);
+                }
+
+                const bool takeOwner = !haveOwner ||
+                    prio < snapshot.priority ||
+                    (prio == snapshot.priority && !official && bestOfficial);
+                if (takeOwner) {
+                    haveOwner = true;
+                    bestOfficial = official;
+                    snapshot.priority = prio;
+                    snapshot.ownerEdid = id;
+                    snapshot.pluginName = plugin;
+                }
+            }
+            snapshot.anyPlaying = haveOwner;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(_externalSnapshotMutex);
+            _externalSnapshot = snapshot;
+        }
+
+        auto& engine = Audio::AudioEngine::GetSingleton();
+        const bool shouldYield = UI::Settings.enabled &&
+            UI::Settings.respectExternalMusic &&
+            ShouldYieldToSnapshot(snapshot);
+        const auto now = std::chrono::steady_clock::now();
+        constexpr auto kExternalSeenDelay = std::chrono::milliseconds(500);
+        constexpr auto kExternalClearDelay = std::chrono::milliseconds(2000);
+
+        if (shouldYield) {
+            _externalClearSince = {};
+            if (_externalSeenSince.time_since_epoch().count() == 0) {
+                _externalSeenSince = now;
+            }
+            const bool persisted = (now - _externalSeenSince) >= kExternalSeenDelay;
+            const PlaybackSnapshot playback = engine.GetPlaybackState();
+            const bool canPause = playback.isPlaying && playback.isAmbient && !playback.isScenePaused && !playback.isStopping;
+
+            if (persisted && canPause && !_pausedByExternalMusic.load(std::memory_order_acquire)) {
+                engine.SetPaused(true, 0.2f);
+                _pausedByExternalMusic.store(true, std::memory_order_release);
+                _lastExternalOwnerEdid = snapshot.ownerEdid;
+                SKSE::log::info("[DMF Ambient] pause: external music detected (edid='{}', plugin='{}', customOrMtd={}, vanilla={})",
+                    snapshot.ownerEdid.empty() ? "<none>" : snapshot.ownerEdid,
+                    snapshot.pluginName.empty() ? "<none>" : snapshot.pluginName,
+                    snapshot.customOrMtdPlaying,
+                    snapshot.vanillaPlaying);
+            } else if (_pausedByExternalMusic.load(std::memory_order_acquire) &&
+                       snapshot.ownerEdid != _lastExternalOwnerEdid && !snapshot.ownerEdid.empty()) {
+                _lastExternalOwnerEdid = snapshot.ownerEdid;
+                SKSE::log::info("[DMF Ambient] pause: external music owner changed (edid='{}', plugin='{}')",
+                    snapshot.ownerEdid, snapshot.pluginName.empty() ? "<none>" : snapshot.pluginName);
+            }
             return;
         }
 
-        bool highPriorityExternal = false;
-        if (auto* dh = RE::TESDataHandler::GetSingleton()) {
-            for (auto* mt : dh->GetFormArray<RE::BGSMusicType>()) {
-                if (!mt) continue;
-                if (mt->typeStatus != RE::BSIMusicType::MUSIC_STATUS::kPlaying) continue;
-
-                const char* edid = mt->GetFormEditorID();
-                std::string id = ToLower(edid ? edid : "");
-
-                // Skip combat/boss music types entirely
-                if (id.find("combat") != std::string::npos || id.find("boss") != std::string::npos) {
-                    if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) {
-                        mt->DoFinish(true);
-                    }
-                    continue;
-                }
-
-                bool isHighPriority = (mt->priority <= 20) ||
-                    (id.find("bard") != std::string::npos) ||
-                    (id.find("ostim") != std::string::npos) ||
-                    (id.find("quest") != std::string::npos) ||
-                    (id.find("levelup") != std::string::npos);
-
-                if (isHighPriority) {
-                    highPriorityExternal = true;
-                    if (_ambientPlaying) {
-                        Audio::AudioEngine::GetSingleton().SetPaused(true, 0.2f);
-                    }
-                } else {
-                    // Low-priority vanilla/overhaul ambient music: suppress if our ambient is playing
-                    if (_ambientPlaying && Audio::AudioEngine::GetSingleton().IsPlaying()) {
-                        mt->DoFinish(true);
-                    }
-                }
+        _externalSeenSince = {};
+        if (_pausedByExternalMusic.load(std::memory_order_acquire)) {
+            if (_externalClearSince.time_since_epoch().count() == 0) {
+                _externalClearSince = now;
+                SKSE::log::info("[DMF Ambient] external music cleared; waiting to resume");
             }
-        }
+            if ((now - _externalClearSince) < kExternalClearDelay) {
+                return;
+            }
 
-        // If no high-priority external music, resume our ambient if paused
-        if (!highPriorityExternal && _ambientPlaying && !Audio::AudioEngine::GetSingleton().IsPlaying()) {
-            Audio::AudioEngine::GetSingleton().SetPaused(false, 0.5f);
+            const PlaybackSnapshot playback = engine.GetPlaybackState();
+            if (!playback.isPlaying || playback.isStopping) {
+                _pausedByExternalMusic.store(false, std::memory_order_release);
+                _externalClearSince = {};
+                _lastExternalOwnerEdid.clear();
+                SKSE::log::info("[DMF Ambient] resume: skipped (no DMF playback to resume)");
+            } else if (playback.isScenePaused || IsGameMenuPauseOpen()) {
+                return;
+            } else if (playback.isPaused) {
+                engine.SetPaused(false, 0.5f);
+                _pausedByExternalMusic.store(false, std::memory_order_release);
+                _externalClearSince = {};
+                _lastExternalOwnerEdid.clear();
+                SKSE::log::info("[DMF Ambient] resume: external music ended");
+            } else {
+                _pausedByExternalMusic.store(false, std::memory_order_release);
+                _externalClearSince = {};
+                _lastExternalOwnerEdid.clear();
+            }
+        } else {
+            _externalClearSince = {};
+            _lastExternalOwnerEdid.clear();
         }
     }
 
@@ -179,6 +343,8 @@ namespace DynamicBossMusic::Ambient {
         _lastCellFormID = 0;
         _lastLocationFormID = 0;
         _currentCategory = "None";
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
         _ambientPlaying = false;
     }
 
@@ -208,6 +374,11 @@ namespace DynamicBossMusic::Ambient {
                 // Don't clear resume; next check can try again.
                 return;
             }
+        }
+        if (ShouldYieldToExternalMusic()) {
+            _lastCellFormID = 0;
+            _lastLocationFormID = 0;
+            return;
         }
 
         std::string category = ResolveCategory();
@@ -434,10 +605,17 @@ namespace DynamicBossMusic::Ambient {
     }
 
     void AmbientDetector::CheckNow() {
+        if (LoadGate::IsGameLoadingOrSettling()) {
+            return;
+        }
+
         // External scene pause (OStim) must be handled before any combat, boss,
         // town, inn or exploration logic. While a scene is active we return early
         // so world music cannot restart or override the paused track.
         HandleOStimSceneState();
+
+        // Periodic external/MTD music scan (independent of DMF start/resume).
+        HandleExternalMusicCompatibility();
 
         if (!UI::Settings.enabled) return;
         if (Audio::AudioEngine::GetSingleton().IsScenePaused()) {
@@ -454,6 +632,17 @@ namespace DynamicBossMusic::Ambient {
             }
         }
 
+        if (LoadGate::ConsumePostLoadResync()) {
+            HandleExternalMusicCompatibility();
+            if (UI::Settings.enabled && UI::Settings.enableCombatMusic &&
+                !ShouldDeferCombatMusicForExternal()) {
+                combatDetector->RescanAndSyncCombatNow();
+            } else {
+                combatDetector->ValidateActiveBosses();
+            }
+            // Continue into normal ambient sync below.
+        }
+
         if (UI::Settings.enableAmbient != _wasEnabled) {
             _wasEnabled = UI::Settings.enableAmbient;
             _lastLocationFormID = 0;
@@ -465,9 +654,11 @@ namespace DynamicBossMusic::Ambient {
         }
         if (!UI::Settings.enableAmbient) return;
 
-        if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) {
+        if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsEncounterActive()) {
             _ambientPlaying = false;
             _currentCategory = "None";
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             _lastLocationFormID = 0;
             return;
         }
@@ -490,7 +681,7 @@ namespace DynamicBossMusic::Ambient {
                 engine.SnapshotAmbientResume("");
             }
 
-            if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsBossActive()) {
+            if (DynamicBossMusic::Combat::MusicDetector::GetSingleton()->IsEncounterActive()) {
                 _ambientPlaying = false;
                 _currentCategory = "None";
                 _lastLocationFormID = 0;
@@ -501,9 +692,24 @@ namespace DynamicBossMusic::Ambient {
                 Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
                 _ambientPlaying = false;
                 _currentCategory = "None";
+                _pendingCategory.clear();
+                _pendingCategorySince = {};
             }
             _lastLocationFormID = 0;
             _lastCellFormID = 0;
+            return;
+        }
+
+        if (ShouldYieldToExternalMusic()) {
+            _lastLocationFormID = 0;
+            _lastCellFormID = 0;
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
+            return;
+        }
+
+        if (IsSpecialSceneMenuOpen()) {
+            if (_ambientPlaying) StopCurrent();
             return;
         }
 
@@ -520,9 +726,14 @@ namespace DynamicBossMusic::Ambient {
 
         std::string category = ResolveCategory();
         if (category.empty()) {
+            if (_ambientPlaying || _currentCategory != "None") {
+                SKSE::log::info("[DMF Ambient] switch: {} -> None (no category)", _currentCategory);
+            }
             Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged("");
             Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
             _currentCategory = "None";
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             _ambientPlaying = false;
             return;
         }
@@ -538,11 +749,16 @@ namespace DynamicBossMusic::Ambient {
         }
 
         if (!hasEnabledTracks(category)) {
+            if (_ambientPlaying || _currentCategory != "None") {
+                SKSE::log::info("[DMF Ambient] switch: {} -> None (no enabled tracks for {})", _currentCategory, category);
+            }
             Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged("");
             if (Audio::AudioEngine::GetSingleton().IsPlaying()) {
                 Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
             }
             _currentCategory = "None";
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             _ambientPlaying = false;
             return;
         }
@@ -552,7 +768,12 @@ namespace DynamicBossMusic::Ambient {
         // for the category/pool to change.
         if (!Audio::AudioEngine::GetSingleton().HasPlayableTracksForCategory(category)) {
             const bool categoryChanged = (_currentCategory != category);
+            if (categoryChanged) {
+                SKSE::log::info("[DMF Ambient] switch: {} -> {} (no playable tracks; waiting)", _currentCategory, category);
+            }
             _currentCategory = category;
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             _ambientPlaying = false;
             if (categoryChanged && Audio::AudioEngine::GetSingleton().IsPlaying()) {
                 Audio::AudioEngine::GetSingleton().Stop(UI::Settings.combatAmbientFadeDuration);
@@ -565,27 +786,52 @@ namespace DynamicBossMusic::Ambient {
         if (category == _currentCategory && Audio::AudioEngine::GetSingleton().IsPlaying() &&
             Audio::AudioEngine::GetSingleton().IsCurrentAmbient()) {
             _ambientPlaying = true;
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             return;
         }
 
         // If we have a saved ambient resume for this same category (e.g. after regular combat),
         // resume instead of starting a new random track.
         if (Audio::AudioEngine::GetSingleton().TryResumeAmbient(category, UI::Settings.combatAmbientFadeDuration)) {
+            if (_currentCategory != category) {
+                SKSE::log::info("[DMF Ambient] switch: {} -> {} (resume)", _currentCategory, category);
+            }
             _currentCategory = category;
             _ambientPlaying = true;
+            _pendingCategory.clear();
+            _pendingCategorySince = {};
             return;
         }
 
-        // Category changed (e.g. city -> dungeon): clear any stale resume for old category.
-        if (category != _currentCategory) {
-            Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged(category);
+        // Category changed (e.g. city -> dungeon): debounce border thrash before switching.
+        const bool categoryChanged = (category != _currentCategory);
+        const bool currentlyPlayingAmbient = Audio::AudioEngine::GetSingleton().IsPlaying() &&
+            Audio::AudioEngine::GetSingleton().IsCurrentAmbient();
+        if (categoryChanged && currentlyPlayingAmbient && !_currentCategory.empty() && _currentCategory != "None") {
+            const auto now = std::chrono::steady_clock::now();
+            constexpr auto kCategorySwitchDelay = std::chrono::milliseconds(2000);
+            if (_pendingCategory != category) {
+                _pendingCategory = category;
+                _pendingCategorySince = now;
+                SKSE::log::info("[DMF Ambient] category candidate: {} -> {} (waiting {:.1f}s)", _currentCategory, category, 2.0f);
+                return;
+            }
+            if (_pendingCategorySince.time_since_epoch().count() == 0 || (now - _pendingCategorySince) < kCategorySwitchDelay) {
+                return;
+            }
         }
 
+        if (categoryChanged) {
+            Audio::AudioEngine::GetSingleton().OnAmbientCategoryChanged(category);
+            SKSE::log::info("[DMF Ambient] switch: {} -> {}", _currentCategory.empty() ? "None" : _currentCategory, category);
+        }
+
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
         _currentCategory = category;
         _ambientPlaying = true;
         Audio::AudioEngine::GetSingleton().PlayRandomFromCategory(category, UI::Settings.combatAmbientFadeDuration, true);
-
-        HandleExternalMusicCompatibility();
     }
 
     void AmbientDetector::PollLoop() {
@@ -604,6 +850,8 @@ namespace DynamicBossMusic::Ambient {
         _lastCellFormID = 0;
         _lastLocationFormID = 0;
         _currentCategory = "None";
+        _pendingCategory.clear();
+        _pendingCategorySince = {};
         if (!UI::Settings.enableAmbient) {
             StopCurrent();
         } else {
